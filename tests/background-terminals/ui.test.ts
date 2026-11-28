@@ -542,7 +542,7 @@ describe("TerminalReadModel.requestRefresh", () => {
 });
 
 describe("TerminalReadModel.requestOpen", () => {
-	it("pops a detached terminal out beside an anchor and focuses it", async () => {
+	it("pops a detached terminal out beside an anchor without stealing focus", async () => {
 		const { manager, client } = newManager();
 		const snap = await manager.start({ command: "x", title: "t", cwd: "/tmp" });
 
@@ -554,7 +554,7 @@ describe("TerminalReadModel.requestOpen", () => {
 		assert.equal(messages[0].isError, undefined);
 		assert.equal(messages[0].message, `Popped open ${snap.id} in Rex`);
 		assert.equal(client.blocks.get(snap.blockId)!.placement, "placed");
-		assert.deepEqual(client.focusCalls, [snap.blockId]);
+		assert.deepEqual(client.focusCalls, []);
 		assert.equal(manager.view.get(snap.id)?.placement, "placed");
 		await manager.disposeAll();
 	});

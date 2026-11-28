@@ -182,9 +182,10 @@ export interface TerminalReadModel {
 	/** Fire-and-forget kill (dashboard/detail `x`). Not marked consumed: the
 	 * settle still flows back to the model as a follow-up message. */
 	requestKill(id: string): void;
-	/** Fire-and-forget pop-out/focus (dashboard/detail `o`). Places the
-	 * terminal's Rex block below the anchor pane (40% of the split, focused)
-	 * or focuses it when already placed. */
+	/** Fire-and-forget pop-out/focus (dashboard/detail `o`). Places a detached
+	 * terminal's Rex block below the anchor pane (40% of the split, keeping
+	 * focus in `/ps` so `o`/`h`/`x` work in place); pressing `o` again on an
+	 * already-placed terminal focuses it in Rex. */
 	requestOpen(
 		id: string,
 		onDone?: (message: string, isError?: boolean) => void,
@@ -313,7 +314,6 @@ export class TerminalManager {
 						.open(id, {
 							position: "below",
 							ratio: DEFAULT_OPEN_RATIO,
-							focus: true,
 						})
 						.then((result) => {
 							onDone?.(
