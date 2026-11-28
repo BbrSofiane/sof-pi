@@ -15,3 +15,7 @@ Breakdown the work into vertical slices that allows you to validate e2e function
 ---
 
 Ok I've reloaded my session start a background terminal run
+
+---
+
+Commit and push our changes
