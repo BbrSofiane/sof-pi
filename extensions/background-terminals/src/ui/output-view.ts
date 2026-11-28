@@ -59,18 +59,22 @@ export function buildOutputLines(text: string, width: number) {
 }
 
 /**
- * Cache of wrapped lines keyed by (buffer version, width): a chatty process
- * bumps the version per chunk, but renders between chunks (1Hz elapsed ticks,
- * scrolling) must not re-wrap megabytes.
+ * Cache of wrapped lines keyed by (version, width) plus the text's identity:
+ * the manager bumps the version when a capture changes the text, but renders
+ * between captures (1Hz elapsed ticks, scrolling) must not re-wrap megabytes.
+ * The reference check guards against a version key that stays equal while the
+ * text object changed.
  */
 export function createOutputLineCache() {
 	let key: string | undefined;
+	let cachedText: string | undefined;
 	let lines: string[] = [];
 	return {
 		get(text: string, version: number, width: number) {
 			const nextKey = `${version}:${width}`;
-			if (key !== nextKey) {
+			if (key !== nextKey || text !== cachedText) {
 				key = nextKey;
+				cachedText = text;
 				lines = buildOutputLines(text, width);
 			}
 			return lines;

@@ -10,7 +10,7 @@
   "readme": "README.md",
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/factory/*.test.ts tests/perplexity/*.test.ts tests/mpl/*.test.ts",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/factory/*.test.ts tests/perplexity/*.test.ts tests/mpl/*.test.ts tests/background-terminals/*.test.ts",
     "test:perplexity:integration": "SOF_PI_SUBAGENTS_INTEGRATION=1 node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/perplexity/tools.test.ts"
   },
   "pi": {

@@ -3,8 +3,8 @@
  * TerminalReadModel:
  * - TerminalDashboard: list of all tracked terminals (select, kill, open).
  * - TerminalDetailView: read-only inspector for one terminal — metadata,
- *   stdout/stderr toggle, scrolling, live tail. No input surface: background
- *   terminals have no stdin by design.
+ *   merged output view, scrolling, live tail. Read-only preview inside pi:
+ *   press `o` to pop the terminal out into a live interactive Rex pane.
  */
 
 import type {
@@ -55,6 +55,51 @@ function statusWord(snap: TerminalSnapshot, theme: Theme) {
 			return theme.fg("error", "failed");
 		case "killed":
 			return theme.fg("muted", "killed");
+	}
+}
+
+function placementBadge(snap: TerminalSnapshot, theme: Theme) {
+	return snap.placement === "placed"
+		? theme.fg("accent", "open")
+		: theme.fg("dim", "detached");
+}
+
+/** ":3000, :5173" — empty string when nothing is listening. */
+function portsLabel(snap: TerminalSnapshot) {
+	return snap.ports.map((port) => `:${port.port}`).join(", ");
+}
+
+/** Transient footer feedback for fire-and-forget actions (`o`); clears
+ * after ~3s or on the next keypress. */
+class StatusMessage {
+	private text?: string;
+	private isError = false;
+	private timer?: ReturnType<typeof setTimeout>;
+
+	show(text: string, isError: boolean, onShow: () => void) {
+		this.text = text;
+		this.isError = isError;
+		if (this.timer) clearTimeout(this.timer);
+		this.timer = setTimeout(() => {
+			this.text = undefined;
+			this.timer = undefined;
+			onShow();
+		}, 3000);
+		onShow();
+	}
+
+	clear() {
+		if (this.timer) clearTimeout(this.timer);
+		this.timer = undefined;
+		this.text = undefined;
+	}
+
+	render(theme: Theme): string | undefined {
+		if (!this.text) return undefined;
+		const text = oneLine(this.text);
+		return this.isError
+			? theme.fg("error", text)
+			: theme.fg("success", text);
 	}
 }
 
@@ -130,7 +175,10 @@ class TerminalDashboard implements Component {
 
 	private closed = false;
 	private ticker: ReturnType<typeof setInterval>;
+	/** Ports/status refresh for running entries at 2Hz. */
+	private refreshTicker: ReturnType<typeof setInterval>;
 	private unsubChange: () => void;
+	private status = new StatusMessage();
 
 	constructor(
 		tui: TUI,
@@ -145,9 +193,18 @@ class TerminalDashboard implements Component {
 		this.keybindings = keybindings;
 		this.view = view;
 		this.selection = selection;
-		this.done = done;
 		// Elapsed times and output sizes tick along at 1Hz.
 		this.ticker = setInterval(() => this.tui.requestRender(), 1000);
+		// Listening ports/status are event-driven via the manager, but events
+		// can be missed; poll running entries while the dashboard is open.
+		this.refreshTicker = setInterval(() => {
+			for (const snap of this.view.list()) {
+				if (snap.status === "running") this.view.requestRefresh(snap.id);
+			}
+		}, 2000);
+		for (const snap of this.view.list()) {
+			if (snap.status === "running") this.view.requestRefresh(snap.id);
+		}
 		this.unsubChange = view.subscribe(() => this.tui.requestRender());
 	}
 
@@ -159,6 +216,8 @@ class TerminalDashboard implements Component {
 		if (this.closed) return false;
 		this.closed = true;
 		clearInterval(this.ticker);
+		clearInterval(this.refreshTicker);
+		this.status.clear();
 		this.unsubChange();
 		return true;
 	}
@@ -174,6 +233,7 @@ class TerminalDashboard implements Component {
 	handleInput(data: string): void {
 		const terminals = this.terminals();
 		reconcileDashboardSelection(this.selection, terminals);
+		this.status.clear();
 
 		if (this.keybindings.matches(data, "tui.select.cancel")) {
 			this.close(null);
@@ -204,6 +264,19 @@ class TerminalDashboard implements Component {
 		if (data === "x") {
 			const snap = terminals[this.selection.index];
 			if (snap && snap.status === "running") this.view.requestKill(snap.id);
+			return;
+		}
+		if (data === "o") {
+			const snap = terminals[this.selection.index];
+			if (snap) {
+				this.view.requestOpen(snap.id, (message, isError) => {
+					// The overlay may have closed while the open was in flight.
+					if (this.closed) return;
+					this.status.show(message, isError === true, () =>
+						this.tui.requestRender(),
+					);
+				});
+			}
 			return;
 		}
 	}
@@ -282,13 +355,12 @@ class TerminalDashboard implements Component {
 				theme.fg("border", "╯"),
 		);
 
-		// Hints
+		// Hints (or transient status feedback from `o`)
+		const hints =
+			`${configuredKeys(this.keybindings, "tui.select.up")}/${configuredKeys(this.keybindings, "tui.select.down")}/jk select · ${configuredKeys(this.keybindings, "tui.select.confirm")} inspect · x kill · o open in Rex · ${configuredKeys(this.keybindings, "tui.select.cancel")} close`;
 		lines.push(
 			truncateToWidth(
-				theme.fg(
-					"dim",
-					`  ${configuredKeys(this.keybindings, "tui.select.up")}/${configuredKeys(this.keybindings, "tui.select.down")}/jk select · ${configuredKeys(this.keybindings, "tui.select.confirm")} inspect · x kill · ${configuredKeys(this.keybindings, "tui.select.cancel")} close`,
-				),
+				this.status.render(theme) ?? theme.fg("dim", `  ${hints}`),
 				width,
 			),
 		);
@@ -326,14 +398,17 @@ class TerminalDashboard implements Component {
 				: theme.fg("text", oneLine(snap.title));
 			const left = ` ${marker} ${statusGlyph(snap, theme)} ${title} ${theme.fg("dim", snap.id)}`;
 
-			// Right: pid · elapsed · exit/status
+			// Right: pid · ports · elapsed · exit/status · placement
 			const dot = theme.fg("dim", " · ");
+			const ports = portsLabel(snap);
 			const rightParts = [
 				theme.fg("muted", `pid ${snap.pid ?? "?"}`),
+				...(ports ? [theme.fg("muted", ports)] : []),
 				theme.fg("muted", formatElapsed(snap)),
 				snap.status === "running"
 					? statusWord(snap, theme)
 					: theme.fg("muted", formatExit(snap)),
+				placementBadge(snap, theme),
 			];
 			const right = `${rightParts.join(dot)} `;
 
@@ -371,14 +446,15 @@ class TerminalDetailView implements Component {
 	private view: TerminalReadModel;
 	private done: (value: null) => void;
 
-	/** Active output stream shown in the viewport; `t` toggles. */
-	private stream: "stdout" | "stderr" = "stdout";
 	/** Scroll offset in lines from the bottom. 0 = pinned to bottom (live tail). */
 	private scrollOffset = 0;
 	private lineCache = createOutputLineCache();
 	private unsubscribe: () => void;
 	private renderTimer?: ReturnType<typeof setTimeout>;
 	private ticker: ReturnType<typeof setInterval>;
+	/** Live output polling while the view is open (running terminals). */
+	private refreshTicker: ReturnType<typeof setInterval>;
+	private status = new StatusMessage();
 	private closed = false;
 
 	constructor(
@@ -398,6 +474,14 @@ class TerminalDetailView implements Component {
 		this.unsubscribe = view.subscribeTo(id, () => this.scheduleRender());
 		// Elapsed time in the header ticks along at 1Hz.
 		this.ticker = setInterval(() => this.tui.requestRender(), 1000);
+		// Live tail: capture output + ports while the terminal is running
+		// (no-op for settled entries; coalesced in the manager). requestRefresh
+		// is fire-and-forget; results arrive via subscribeTo → scheduleRender.
+		view.requestRefresh(id);
+		this.refreshTicker = setInterval(
+			() => this.view.requestRefresh(this.id),
+			600,
+		);
 	}
 
 	private snap(): TerminalSnapshot | undefined {
@@ -419,6 +503,8 @@ class TerminalDetailView implements Component {
 		this.closed = true;
 		this.unsubscribe();
 		clearInterval(this.ticker);
+		clearInterval(this.refreshTicker);
+		this.status.clear();
 		if (this.renderTimer) clearTimeout(this.renderTimer);
 		this.renderTimer = undefined;
 		return true;
@@ -433,23 +519,26 @@ class TerminalDetailView implements Component {
 	}
 
 	handleInput(data: string): void {
-		if (
-			this.keybindings.matches(data, "app.interrupt") ||
+		this.status.clear();
+		if (this.keybindings.matches(data, "app.interrupt") ||
 			this.keybindings.matches(data, "tui.select.cancel")
 		) {
 			this.close();
 			return;
 		}
-		if (data === "t") {
-			this.stream = this.stream === "stdout" ? "stderr" : "stdout";
-			this.lineCache = createOutputLineCache();
-			this.scrollOffset = 0;
-			this.tui.requestRender();
-			return;
-		}
 		if (data === "x") {
 			const snap = this.snap();
 			if (snap?.status === "running") this.view.requestKill(this.id);
+			return;
+		}
+		if (data === "o") {
+			this.view.requestOpen(this.id, (message, isError) => {
+				// The overlay may have closed while the open was in flight.
+				if (this.closed) return;
+				this.status.show(message, isError === true, () =>
+					this.tui.requestRender(),
+				);
+			});
 			return;
 		}
 		if (this.keybindings.matches(data, "tui.editor.cursorUp") || data === "k") {
@@ -511,12 +600,16 @@ class TerminalDetailView implements Component {
 		}
 
 		lines.push(border);
+		const ports = portsLabel(snap);
 		const header =
 			`${statusGlyph(snap, theme)} ` +
 			theme.fg("accent", theme.bold(`${snap.id} · ${oneLine(snap.title)}`)) +
 			theme.fg(
 				"muted",
-				` · ${snap.status} · ${formatElapsed(snap)} · pid ${snap.pid ?? "?"}`,
+				` · ${snap.status} · ${formatElapsed(snap)} · pid ${snap.pid ?? "?"}` +
+					// Placement + listening ports at a glance.
+					(snap.placement === "placed" ? " · open" : " · detached") +
+					(ports ? ` · ports ${ports}` : ""),
 			) +
 			(snap.status !== "running"
 				? theme.fg("muted", ` · ${formatExit(snap)}`)
@@ -531,28 +624,25 @@ class TerminalDetailView implements Component {
 		);
 		lines.push(border);
 
-		// Stream tab line: which stream is active, both sizes.
-		const active = this.stream;
-		const viewData = active === "stdout" ? snap.stdout : snap.stderr;
-		const tab = (name: "stdout" | "stderr", size: number) =>
-			name === active
-				? theme.fg("accent", theme.bold(`${name} (${formatSize(size)})`))
-				: theme.fg("dim", `${name} (${formatSize(size)})`);
+		// Output size line (single merged PTY stream; Rex owns the full scrollback).
 		lines.push(
 			truncateToWidth(
-				`  ${tab("stdout", snap.stdout.totalBytes)}${theme.fg("dim", " | ")}${tab("stderr", snap.stderr.totalBytes)}${theme.fg("dim", "  — t to switch")}`,
+				`  ${theme.fg("dim", `output (${formatSize(snap.output.totalBytes)})`)}`,
 				width,
 			),
 		);
 
 		// Fixed-height output viewport. Notes and scroll status consume rows
 		// inside the viewport so streaming/scrolling never changes overlay height.
-		const buffer = viewData;
-		const version =
-			// The cached view text identity changes with the buffer; totalBytes is a
-			// monotonically increasing proxy for a version counter.
-			buffer.totalBytes;
-		const output = this.lineCache.get(buffer.text, version, width - 2);
+		const buffer = snap.output;
+		// outputVersion is bumped by the manager whenever a capture changes the
+		// text, so the cache invalidates even if totalBytes stays equal (e.g.
+		// progress lines rewriting the screen in place).
+		const output = this.lineCache.get(
+			buffer.text,
+			snap.outputVersion,
+			width - 2,
+		);
 		const viewport = this.viewportHeight();
 
 		const noteRows: string[] = [];
@@ -560,17 +650,6 @@ class TerminalDetailView implements Component {
 			noteRows.push(
 				truncateToWidth(
 					theme.fg("error", `error: ${oneLine(snap.errorText)}`),
-					width,
-				),
-			);
-		}
-		if (buffer.truncatedBytes > 0) {
-			noteRows.push(
-				truncateToWidth(
-					theme.fg(
-						"dim",
-						`first ${formatSize(buffer.truncatedBytes)} dropped from view — full log: ${buffer.spillPath ?? "(unavailable)"}`,
-					),
 					width,
 				),
 			);
@@ -585,7 +664,7 @@ class TerminalDetailView implements Component {
 		const end = output.length - this.scrollOffset;
 		const visible = output.slice(Math.max(0, end - capacity), end);
 		if (visible.length === 0) {
-			body.push(theme.fg("dim", `(no ${active} yet)`));
+			body.push(theme.fg("dim", "(no output yet)"));
 		} else {
 			for (const line of visible) {
 				body.push(truncateToWidth(`  ${line}`, width));
@@ -604,12 +683,11 @@ class TerminalDetailView implements Component {
 		lines.push(...body.slice(0, viewport));
 
 		lines.push(border);
+		const hints =
+			`${configuredKeys(this.keybindings, "tui.select.cancel")} back · x kill · o open in Rex · ${configuredKeys(this.keybindings, "tui.editor.cursorUp")}/${configuredKeys(this.keybindings, "tui.editor.cursorDown")}/jk scroll · ${configuredKeys(this.keybindings, "tui.editor.pageUp")}/${configuredKeys(this.keybindings, "tui.editor.pageDown")} page · g/G top/bottom`;
 		lines.push(
 			truncateToWidth(
-				theme.fg(
-					"dim",
-					`${configuredKeys(this.keybindings, "tui.select.cancel")} back · t stdout/stderr · x kill · ${configuredKeys(this.keybindings, "tui.editor.cursorUp")}/${configuredKeys(this.keybindings, "tui.editor.cursorDown")}/jk scroll · ${configuredKeys(this.keybindings, "tui.editor.pageUp")}/${configuredKeys(this.keybindings, "tui.editor.pageDown")} page · g/G top/bottom`,
-				),
+				this.status.render(theme) ?? theme.fg("dim", hints),
 				width,
 			),
 		);

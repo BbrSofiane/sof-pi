@@ -7,26 +7,25 @@ import {
 	truncateTail,
 } from "@earendil-works/pi-coding-agent";
 import { formatElapsed, formatExit, type TerminalSnapshot } from "./domain.ts";
-import { MAX_RUNNING, type KillResult } from "./manager.ts";
+import {
+	MAX_RUNNING,
+	type KillResult,
+	type OpenResult,
+	type SendResult,
+} from "./manager.ts";
 
-/** bg_status stdout tail. */
-export const STATUS_STDOUT_MAX = 16 * 1024;
-/** bg_status stderr tail. */
-export const STATUS_STDERR_MAX = 8 * 1024;
-/** Completion follow-up stdout tail. Keep this concise; /ps has the detailed view. */
-export const RESULT_STDOUT_MAX = 8 * 1024;
-/** Completion follow-up stderr tail. Keep this concise; /ps has the detailed view. */
-export const RESULT_STDERR_MAX = 4 * 1024;
-const STATUS_STDOUT_MAX_LINES = 400;
-const STATUS_STDERR_MAX_LINES = 200;
-const RESULT_STDOUT_MAX_LINES = 40;
-const RESULT_STDERR_MAX_LINES = 20;
+/** bg_status output tail. */
+export const STATUS_OUTPUT_MAX = 16 * 1024;
+/** Completion follow-up output tail. Keep this concise; /ps has the detailed view. */
+export const RESULT_OUTPUT_MAX = 8 * 1024;
+const STATUS_OUTPUT_MAX_LINES = 400;
+const RESULT_OUTPUT_MAX_LINES = 40;
 
 export const BG_START_TOOL_DESCRIPTION =
-	"Start a long-running shell command as a background terminal (executed via the platform shell — sh -c on POSIX, cmd.exe /d /s /c on Windows). " +
+	"Start a long-running shell command as a background terminal hosted in a detached Rex terminal block (runs sh -c in a real PTY). " +
 	"Fire-and-forget: this returns immediately with an id, and you get a message with the final output when the process exits. " +
-	"The process receives NO stdin (immediate EOF) and there is no way to send input later — interactive commands will not work; use bg_kill to stop a stuck one. " +
-	`Terminals are session-scoped: they are killed when the session ends or reloads. Output shown to you is tail-truncated (stdout ${formatSize(STATUS_STDOUT_MAX)}, stderr ${formatSize(STATUS_STDERR_MAX)}); the full logs are captured to files and in the /ps viewer. ` +
+	"The terminal starts detached (invisible); pop it into the layout with bg_open or write to its stdin with bg_send. " +
+	`Terminals are session-scoped: they are stopped when the session ends or reloads. Output shown to you is tail-truncated (${formatSize(STATUS_OUTPUT_MAX)}); the full scrollback lives in the /ps viewer. ` +
 	`Max ${MAX_RUNNING} background terminals can run at once.`;
 
 export const BG_START_PROMPT_SNIPPET =
@@ -34,13 +33,13 @@ export const BG_START_PROMPT_SNIPPET =
 
 export const BG_START_PROMPT_GUIDELINES = [
 	"Use bg_start for commands expected to run long or indefinitely (servers, watch modes, long builds); use the regular bash tool for quick commands.",
-	"bg_start processes receive no stdin — never start a command that requires interactive input.",
+	"bg_start terminals start detached with no visible pane: use bg_open to pop one into the layout and bg_send to drive interactive prompts or send keystrokes.",
 	"After bg_start, keep working; the exit result arrives automatically. Use bg_status only when you need current output before continuing.",
 ];
 
 export const BG_START_PARAMETER_DESCRIPTIONS = {
 	command:
-		"Shell command line to run in the background (sh -c on POSIX, cmd.exe /d /s /c on Windows). It receives no stdin (EOF immediately); interactive commands will not work.",
+		"Shell command line to run in the background (executed via sh -c in a real PTY). Use bg_send to drive interactive prompts and bg_open to watch it live.",
 	title: "Short human-readable name shown in listings and the UI",
 	workingDir: "Working directory (default: current working directory)",
 };
@@ -56,36 +55,83 @@ export const BG_LIST_TOOL_DESCRIPTION =
 	"List all background terminals (running and settled) with pid, elapsed time, exit status, and output sizes.";
 
 export const BG_KILL_TOOL_DESCRIPTION =
-	"Stop one or more running background terminals (SIGTERM to the whole process tree, escalating to SIGKILL). Returns each terminal's final state; already-settled ids are reported as such.";
+	"Stop one or more running background terminals by closing their Rex terminal block(s) (terminating their processes) after capturing the final output. Returns each terminal's final state; already-settled ids are reported as such.";
 
 export const BG_KILL_PARAMETER_DESCRIPTIONS = {
 	ids: 'Terminal ids to stop, e.g. ["bt-1"]',
 };
 
-export function buildStartResult(snap: TerminalSnapshot) {
+export const BG_OPEN_TOOL_DESCRIPTION =
+	"Pop a background terminal's detached Rex block into the session layout, splitting beside an anchor pane (default: below the active pane, terminal gets 40% of the split). " +
+	"Calling it on an already-placed terminal brings it into view (focus) instead of moving it.";
+
+export const BG_OPEN_PARAMETER_DESCRIPTIONS = {
+	id: 'Terminal id, e.g. "bt-1"',
+	position:
+		'Where to place the terminal relative to its anchor pane: "below" (default), "above", "right", or "left"',
+	ratio:
+		"Share of the split given to the terminal (0.1–0.9, default 0.4); the anchor pane keeps the rest",
+	focus:
+		"Focus the terminal's pane after placing it (default false for a fresh pop-out; an already-placed terminal is focused unless this is explicitly false)",
+};
+
+export const BG_SEND_TOOL_DESCRIPTION =
+	"Write text and/or send key presses to a running background terminal's stdin (real PTY). Use it to answer interactive prompts, send control keys (e.g. ctrl+c), or drive the process. Read the response with bg_status.";
+
+export const BG_SEND_PARAMETER_DESCRIPTIONS = {
+	id: 'Terminal id, e.g. "bt-1"',
+	text: 'Text to write to the terminal (e.g. "yes" plus press_enter, or a shell command)',
+	keys: 'Key names to press, e.g. ["ctrl+c"] or ["up", "enter"]',
+	press_enter: "Append an enter keypress after writing (default false)",
+};
+
+export function buildOpenResult(result: OpenResult) {
+	if (result.alreadyOpen) {
+		return result.focused
+			? `Terminal ${result.id} "${result.title}" is already open in Rex; focused it.`
+			: `Terminal ${result.id} "${result.title}" is already open in Rex.`;
+	}
 	return (
-		`Started background terminal ${snap.id} "${snap.title}" (pid ${snap.pid ?? "?"}, ${snap.cwd}).\n` +
-		`It runs in the background with no stdin. You'll get a message when it exits, ` +
-		`or use bg_status(id: "${snap.id}") to peek, bg_kill to stop it, bg_list to see all.`
+		`Opened background terminal ${result.id} "${result.title}" in Rex (${result.position} its anchor pane${result.focused ? ", focused" : ""}). ` +
+		`Use bg_send to write to it or bg_status(id: "${result.id}") to peek at its output.`
 	);
 }
 
-/** One metadata line: `bt-1 [running] "dev server" (pid 12345, 3m12s, exit -, /path)`. */
+export function buildSendResult(result: SendResult) {
+	const parts: string[] = [];
+	if (result.bytesSent > 0) parts.push(`${result.bytesSent} byte(s) of text`);
+	if (result.keysSent.length > 0) parts.push(`keys ${result.keysSent.join(" ")}`);
+	return `Sent ${parts.join(" + ")} to ${result.id} "${result.title}". Use bg_status(id: "${result.id}") to read its output.`;
+}
+
+export function buildStartResult(snap: TerminalSnapshot) {
+	return (
+		`Started background terminal ${snap.id} "${snap.title}" (pid ${snap.pid ?? "?"}, ${snap.cwd}).\n` +
+		`It runs in a real PTY in the background, detached from the layout. You'll get a message when it exits; ` +
+		`use bg_open(id: "${snap.id}") to pop it open, bg_send to write to it, bg_status to peek, bg_kill to stop it, bg_list to see all.`
+	);
+}
+
+/** One metadata line: `bt-1 [running] "dev server" (pid 12345, 3m12s, exit -, open, /path, output 4 kB)`. */
 export function describeTerminal(snap: TerminalSnapshot) {
 	const details = [
 		`pid ${snap.pid ?? "?"}`,
 		formatElapsed(snap),
 		snap.status === "running" ? "exit -" : formatExit(snap),
+		snap.placement === "placed" ? "open" : "detached",
 		snap.cwd,
-		`stdout ${formatSize(snap.stdout.totalBytes)}, stderr ${formatSize(snap.stderr.totalBytes)}`,
+		`output ${formatSize(snap.output.totalBytes)}`,
 	];
+	if (snap.ports.length > 0) {
+		details.push(`ports ${snap.ports.map((p) => p.port).join(", ")}`);
+	}
 	return `${snap.id} [${snap.status}] "${snap.title}" (${details.join(", ")})`;
 }
 
-/** Tail-truncated labeled output section with a pointer at the full log. */
+/** Tail-truncated output section with a pointer at the full view. */
 function outputSection(
 	label: string,
-	view: TerminalSnapshot["stdout"],
+	view: TerminalSnapshot["output"],
 	maxBytes: number,
 	maxLines: number,
 ) {
@@ -95,12 +141,8 @@ function outputSection(
 		maxLines: Math.min(maxLines, DEFAULT_MAX_LINES),
 	});
 	let text = `${label}:\n${truncation.content}`;
-	const shownBytes = truncation.outputBytes;
-	if (truncation.truncated || view.truncatedBytes > 0) {
-		const where = view.spillPath
-			? `Full log: ${view.spillPath}`
-			: "Full output in the /ps viewer";
-		text += `\n[${label} truncated: showing last ${formatSize(shownBytes)} of ${formatSize(view.totalBytes)}. ${where}]`;
+	if (truncation.truncated) {
+		text += `\n[${label} truncated: showing last ${formatSize(truncation.outputBytes)} of ${formatSize(view.totalBytes)}. Full output in the /ps viewer]`;
 	}
 	return text;
 }
@@ -108,8 +150,7 @@ function outputSection(
 export function buildStatusResult(snap: TerminalSnapshot) {
 	let text = describeTerminal(snap);
 	if (snap.errorText) text += `\nError: ${snap.errorText}`;
-	text += `\n\n${outputSection("stdout", snap.stdout, STATUS_STDOUT_MAX, STATUS_STDOUT_MAX_LINES)}`;
-	text += `\n\n${outputSection("stderr", snap.stderr, STATUS_STDERR_MAX, STATUS_STDERR_MAX_LINES)}`;
+	text += `\n\n${outputSection("output", snap.output, STATUS_OUTPUT_MAX, STATUS_OUTPUT_MAX_LINES)}`;
 	return text;
 }
 
@@ -119,10 +160,7 @@ export function buildTerminalResultMessage(snap: TerminalSnapshot) {
 		snap.status === "killed" ? "was killed" : `exited (${formatExit(snap)})`;
 	let text = `Background terminal ${snap.id} "${snap.title}" ${how} after ${formatElapsed(snap)}.`;
 	if (snap.errorText) text += `\nError: ${snap.errorText}`;
-	text += `\n\n${outputSection("stdout", snap.stdout, RESULT_STDOUT_MAX, RESULT_STDOUT_MAX_LINES)}`;
-	if (snap.stderr.totalBytes > 0) {
-		text += `\n\n${outputSection("stderr", snap.stderr, RESULT_STDERR_MAX, RESULT_STDERR_MAX_LINES)}`;
-	}
+	text += `\n\n${outputSection("output", snap.output, RESULT_OUTPUT_MAX, RESULT_OUTPUT_MAX_LINES)}`;
 	return text;
 }
 

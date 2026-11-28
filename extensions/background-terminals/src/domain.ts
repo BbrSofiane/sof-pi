@@ -1,27 +1,36 @@
 /**
  * Domain model for background terminals.
  *
- * A "terminal" is one long-running shell process started by the model. It
- * receives no stdin (launched with stdin: "ignore"), captures stdout and
- * stderr separately, and settles exactly once into a final state.
+ * A "terminal" is one long-running shell process hosted in a detached Rex
+ * terminal block (`session.new_block` with
+ * flavor `com.superlogical.terminal.shell`). Rex owns the PTY and the
+ * scrollback; the manager tracks the block, mirrors its process/port state,
+ * and settles the terminal exactly once into a final state.
  */
 
 export type TerminalStatus = "running" | "done" | "failed" | "killed";
 // "done"   = exited with code 0
 // "failed" = exited non-zero, or a spawn-level runtime error after start
-// "killed" = terminated by bg_kill, the /ps UI, or session teardown
+// "killed" = terminated by bg_kill, the /ps UI, session teardown, or a manual
+//            close of the Rex block
 
-/** Read-only view over one captured output stream (stdout or stderr). */
+/** Read-only view over the terminal's merged PTY output (single stream). */
 export interface OutputView {
-	/** Decoded, possibly head-trimmed text (bounded by the in-memory cap). */
+	/** Decoded output text as captured from Rex. */
 	readonly text: string;
-	/** True total bytes ever received on this stream. */
+	/** Total bytes of the captured text (UTF-8). */
 	readonly totalBytes: number;
-	/** Bytes dropped from the head of the in-memory view (0 = complete). */
-	readonly truncatedBytes: number;
-	/** On-disk full capture; always the complete stream when spilling works. */
-	readonly spillPath?: string;
 }
+
+/** One TCP/UDP port a terminal's process tree is listening on. */
+export interface ListeningPort {
+	readonly port: number;
+	readonly address: string;
+	readonly protocol: string;
+}
+
+/** Where the terminal's Rex block lives in the session layout. */
+export type BlockPlacement = "detached" | "placed";
 
 export interface TerminalSnapshot {
 	readonly id: string;
@@ -31,7 +40,11 @@ export interface TerminalSnapshot {
 	readonly title: string;
 	/** Resolved absolute cwd the process runs in. */
 	readonly cwd: string;
-	/** Undefined only if spawn itself failed before a pid was assigned. */
+	/** Rex block hosting the terminal's shell process. */
+	readonly blockId: string;
+	/** "detached" until the block is placed into the session layout (Slice 2). */
+	readonly placement: BlockPlacement;
+	/** Undefined only if the shell never got a pid assigned. */
 	readonly pid?: number;
 	readonly status: TerminalStatus;
 	/** Date.now() at spawn. */
@@ -44,8 +57,13 @@ export interface TerminalSnapshot {
 	readonly signal?: string;
 	/** Spawn error / kill-escalation notes, bounded. */
 	readonly errorText?: string;
-	readonly stdout: OutputView;
-	readonly stderr: OutputView;
+	/** Merged PTY output captured from Rex. */
+	readonly output: OutputView;
+	/** Bumped whenever a capture replaces output.text; lets render caches
+	 * invalidate even when totalBytes happens to stay equal. */
+	readonly outputVersion: number;
+	/** Ports currently listening in the terminal's process tree. */
+	readonly ports: ReadonlyArray<ListeningPort>;
 }
 
 export function formatElapsed(snap: TerminalSnapshot) {
@@ -58,20 +76,32 @@ export function formatElapsed(snap: TerminalSnapshot) {
 		: `${seconds}s`;
 }
 
-/** "exit 0", "exit 137", "SIGTERM", or "running". */
+/** "exit 0", "exit 137", "SIGTERM", "signal", or "running". */
 export function formatExit(snap: TerminalSnapshot) {
 	if (snap.status === "running") return "running";
 	if (snap.signal) return snap.signal;
-	if (snap.exitCode !== undefined) return `exit ${snap.exitCode}`;
+	if (snap.exitCode !== undefined) {
+		// Rex reports exit_code: -1 (error like "signal: interrupt") when the
+		// process was terminated by a signal; render the signal, not "exit -1".
+		if (snap.exitCode < 0) {
+			const error = (snap.errorText ?? "")
+				.trim()
+				.replace(/\s+/g, " ")
+				.slice(0, 40);
+			return /^signal:/i.test(error) ? error : "signal";
+		}
+		return `exit ${snap.exitCode}`;
+	}
 	return snap.status;
 }
 
 // --- Errors -------------------------------------------------------------------
 
-export class SpawnError extends Error {
+/** Rex (the `rex` CLI or its server) is not installed or not reachable. */
+export class RexUnavailableError extends Error {
 	constructor(message: string) {
 		super(message);
-		this.name = "SpawnError";
+		this.name = "RexUnavailableError";
 	}
 }
 
