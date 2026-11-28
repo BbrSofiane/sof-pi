@@ -9,6 +9,7 @@ import {
 import { formatElapsed, formatExit, type TerminalSnapshot } from "./domain.ts";
 import {
 	MAX_RUNNING,
+	type HideResult,
 	type KillResult,
 	type OpenResult,
 	type SendResult,
@@ -33,7 +34,7 @@ export const BG_START_PROMPT_SNIPPET =
 
 export const BG_START_PROMPT_GUIDELINES = [
 	"Use bg_start for commands expected to run long or indefinitely (servers, watch modes, long builds); use the regular bash tool for quick commands.",
-	"bg_start terminals start detached with no visible pane: use bg_open to pop one into the layout and bg_send to drive interactive prompts or send keystrokes.",
+	"bg_start terminals start detached with no visible pane: use bg_open to pop one into the layout, bg_hide to tuck it back into the background without stopping it, and bg_send to drive interactive prompts or send keystrokes.",
 	"After bg_start, keep working; the exit result arrives automatically. Use bg_status only when you need current output before continuing.",
 ];
 
@@ -75,6 +76,13 @@ export const BG_OPEN_PARAMETER_DESCRIPTIONS = {
 		"Focus the terminal's pane after placing it (default false for a fresh pop-out; an already-placed terminal is focused unless this is explicitly false)",
 };
 
+export const BG_HIDE_TOOL_DESCRIPTION =
+	"Detach a popped-out background terminal back out of the Rex window layout without stopping its process. The terminal keeps running in the background and can be reopened anytime with bg_open or /ps.";
+
+export const BG_HIDE_PARAMETER_DESCRIPTIONS = {
+	id: 'Terminal id, e.g. "bt-1"',
+};
+
 export const BG_SEND_TOOL_DESCRIPTION =
 	"Write text and/or send key presses to a running background terminal's stdin (real PTY). Use it to answer interactive prompts, send control keys (e.g. ctrl+c), or drive the process. Read the response with bg_status.";
 
@@ -93,8 +101,15 @@ export function buildOpenResult(result: OpenResult) {
 	}
 	return (
 		`Opened background terminal ${result.id} "${result.title}" in Rex (${result.position} its anchor pane${result.focused ? ", focused" : ""}). ` +
-		`Use bg_send to write to it or bg_status(id: "${result.id}") to peek at its output.`
+		`Use bg_hide(id: "${result.id}") to tuck it back into the background without stopping it, bg_send to write to it, or bg_status(id: "${result.id}") to peek at its output.`
 	);
+}
+
+export function buildHideResult(result: HideResult) {
+	if (result.alreadyDetached) {
+		return `Terminal ${result.id} "${result.title}" is already detached in the background.`;
+	}
+	return `Hid background terminal ${result.id} "${result.title}" back into the background (still running; use bg_open(id: "${result.id}") or /ps to show it again).`;
 }
 
 export function buildSendResult(result: SendResult) {

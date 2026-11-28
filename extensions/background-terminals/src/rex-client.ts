@@ -121,6 +121,7 @@ export interface RexClient {
 	listBlocks(target: RexTarget): Promise<RexBlockInfo[]>;
 	getSessionView(target: RexTarget): Promise<RexSessionView>;
 	moveBlock(target: RexTarget, placement: RexMovePlacement): Promise<void>;
+	detachBlock(target: RexTarget, blockId: string): Promise<void>;
 	focusBlock(target: RexTarget, blockId: string): Promise<void>;
 	writeBlock(target: RexTarget, blockId: string, data: string): Promise<void>;
 	sendKeys(target: RexTarget, blockId: string, keys: string[]): Promise<void>;
@@ -645,6 +646,12 @@ export function createCliRexClient(): RexClient {
 				...(placement.direction !== undefined ? { direction: placement.direction } : {}),
 				...(placement.side !== undefined ? { side: placement.side } : {}),
 				...(placement.ratio !== undefined ? { ratio: placement.ratio } : {}),
+			});
+		},
+
+		async detachBlock(target, blockId) {
+			await apiCall(target.sessionId, "session.detach_block", {
+				block_id: blockId,
 			});
 		},
 

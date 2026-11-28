@@ -280,6 +280,18 @@ class TerminalDashboard implements Component {
 			}
 			return;
 		}
+		if (data === "h") {
+			const snap = terminals[this.selection.index];
+			if (snap) {
+				this.view.requestHide(snap.id, (message, isError) => {
+					if (this.closed) return;
+					this.status.show(message, isError === true, () =>
+						this.tui.requestRender(),
+					);
+				});
+			}
+			return;
+		}
 	}
 
 	private pad(text: string, width: number): string {
@@ -356,9 +368,9 @@ class TerminalDashboard implements Component {
 				theme.fg("border", "╯"),
 		);
 
-		// Hints (or transient status feedback from `o`)
+		// Hints (or transient status feedback from `o`/`h`)
 		const hints =
-			`${configuredKeys(this.keybindings, "tui.select.up")}/${configuredKeys(this.keybindings, "tui.select.down")}/jk select · ${configuredKeys(this.keybindings, "tui.select.confirm")} inspect · x kill · o open in Rex · ${configuredKeys(this.keybindings, "tui.select.cancel")} close`;
+			`${configuredKeys(this.keybindings, "tui.select.up")}/${configuredKeys(this.keybindings, "tui.select.down")}/jk select · ${configuredKeys(this.keybindings, "tui.select.confirm")} inspect · x kill · o open · h hide · ${configuredKeys(this.keybindings, "tui.select.cancel")} close`;
 		lines.push(
 			truncateToWidth(
 				this.status.render(theme) ?? theme.fg("dim", `  ${hints}`),
@@ -542,6 +554,15 @@ class TerminalDetailView implements Component {
 			});
 			return;
 		}
+		if (data === "h") {
+			this.view.requestHide(this.id, (message, isError) => {
+				if (this.closed) return;
+				this.status.show(message, isError === true, () =>
+					this.tui.requestRender(),
+				);
+			});
+			return;
+		}
 		if (this.keybindings.matches(data, "tui.editor.cursorUp") || data === "k") {
 			this.scrollOffset += OUTPUT_SCROLL_STEP;
 			this.tui.requestRender();
@@ -685,7 +706,7 @@ class TerminalDetailView implements Component {
 
 		lines.push(border);
 		const hints =
-			`${configuredKeys(this.keybindings, "tui.select.cancel")} back · x kill · o open in Rex · ${configuredKeys(this.keybindings, "tui.editor.cursorUp")}/${configuredKeys(this.keybindings, "tui.editor.cursorDown")}/jk scroll · ${configuredKeys(this.keybindings, "tui.editor.pageUp")}/${configuredKeys(this.keybindings, "tui.editor.pageDown")} page · g/G top/bottom`;
+			`${configuredKeys(this.keybindings, "tui.select.cancel")} back · x kill · o open · h hide · ${configuredKeys(this.keybindings, "tui.editor.cursorUp")}/${configuredKeys(this.keybindings, "tui.editor.cursorDown")}/jk scroll · ${configuredKeys(this.keybindings, "tui.editor.pageUp")}/${configuredKeys(this.keybindings, "tui.editor.pageDown")} page · g/G top/bottom`;
 		lines.push(
 			truncateToWidth(
 				this.status.render(theme) ?? theme.fg("dim", hints),

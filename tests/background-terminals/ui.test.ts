@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { formatExit, type TerminalSnapshot } from "../../extensions/background-terminals/src/domain.ts";
 import { TerminalManager } from "../../extensions/background-terminals/src/manager.ts";
 import {
+	buildHideResult,
 	buildKillReport,
 	buildOpenResult,
 	buildSendResult,
@@ -373,6 +374,7 @@ class MockRexClient implements RexClient {
 	blockCounter = 0;
 	captureCalls = 0;
 	moveCalls: RexMovePlacement[] = [];
+	detachCalls: string[] = [];
 	focusCalls: string[] = [];
 	sessionView: RexSessionView = {
 		sessionId: TARGET.sessionId,
@@ -449,6 +451,12 @@ class MockRexClient implements RexClient {
 		this.moveCalls.push(placement);
 		const block = this.blocks.get(placement.blockId);
 		if (block) block.placement = "placed";
+	}
+
+	async detachBlock(_target: RexTarget, blockId: string) {
+		this.detachCalls.push(blockId);
+		const block = this.blocks.get(blockId);
+		if (block) block.placement = "detached";
 	}
 
 	async focusBlock(_target: RexTarget, blockId: string) {
@@ -580,8 +588,46 @@ describe("TerminalReadModel.requestOpen", () => {
 	});
 });
 
+describe("TerminalReadModel.requestHide & buildHideResult", () => {
+	it("detaches a placed terminal and formats hide results", async () => {
+		const { manager, client } = newManager();
+		const snap = await manager.start({ command: "x", title: "t", cwd: "/tmp" });
+		client.blocks.get(snap.blockId)!.placement = "placed";
+
+		const messages: Array<{ message: string; isError?: boolean }> = [];
+		manager.view.requestHide(snap.id, (message, isError) =>
+			messages.push({ message, isError }),
+		);
+		await until(() => messages.length === 1);
+		assert.equal(messages[0].isError, undefined);
+		assert.equal(messages[0].message, `Hid ${snap.id} back to background`);
+		assert.deepEqual(client.detachCalls, [snap.blockId]);
+		assert.equal(manager.view.get(snap.id)?.placement, "detached");
+
+		assert.match(
+			buildHideResult({
+				id: "bt-1",
+				title: "srv",
+				blockId: "block:1",
+				alreadyDetached: false,
+			}),
+			/Hid background terminal bt-1 "srv"/,
+		);
+		assert.match(
+			buildHideResult({
+				id: "bt-1",
+				title: "srv",
+				blockId: "block:1",
+				alreadyDetached: true,
+			}),
+			/already detached/i,
+		);
+		await manager.disposeAll();
+	});
+});
+
 describe("openTerminalPicker (/ps overlay)", () => {
-	it("opens dashboard, confirms into detail view, pops out with o, and cancels cleanly", async () => {
+	it("opens dashboard, confirms into detail view, pops out with o, hides with h, and cancels cleanly", async () => {
 		const { manager, client } = newManager();
 		const snap = await manager.start({ command: "echo hi", title: "demo", cwd: "/tmp" });
 		client.blocks.get(snap.blockId)!.output = "hi from rex";
@@ -621,7 +667,12 @@ describe("openTerminalPicker (/ps overlay)", () => {
 							// Detail view -> 'o' pops out, then esc returns to dashboard
 							stage++;
 							component.handleInput("o");
-							component.handleInput("\x1b");
+							void until(() => client.moveCalls.length === 1).then(() => {
+								component.handleInput("h");
+								void until(() => client.detachCalls.length === 1).then(() => {
+									component.handleInput("\x1b");
+								});
+							});
 						} else {
 							// Dashboard -> esc exits picker
 							component.handleInput("\x1b");
@@ -635,8 +686,9 @@ describe("openTerminalPicker (/ps overlay)", () => {
 		assert.equal(renderedStages.length, 3);
 		assert.match(renderedStages[0], /Background terminals/);
 		assert.match(renderedStages[1], /demo/);
-		await until(() => client.moveCalls.length === 1);
-		assert.equal(client.blocks.get(snap.blockId)!.placement, "placed");
+		assert.equal(client.moveCalls.length, 1);
+		assert.equal(client.detachCalls.length, 1);
+		assert.equal(client.blocks.get(snap.blockId)!.placement, "detached");
 		await manager.disposeAll();
 	});
 });

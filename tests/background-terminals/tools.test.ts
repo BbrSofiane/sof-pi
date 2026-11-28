@@ -43,6 +43,7 @@ class MockRexClient implements RexClient {
 	captureCalls = 0;
 	sessionView: unknown = { session_id: "session:test", windows: [] };
 	moveCalls: RexMovePlacement[] = [];
+	detachCalls: string[] = [];
 	focusCalls: string[] = [];
 	writes: Array<{ blockId: string; data: string }> = [];
 	keyPresses: Array<{ blockId: string; keys: string[] }> = [];
@@ -129,6 +130,12 @@ class MockRexClient implements RexClient {
 		this.moveCalls.push(placement);
 		const block = this.blocks.get(placement.blockId);
 		if (block) block.placement = "placed";
+	}
+
+	async detachBlock(_target: RexTarget, blockId: string) {
+		this.detachCalls.push(blockId);
+		const block = this.blocks.get(blockId);
+		if (block) block.placement = "detached";
 	}
 
 	async focusBlock(_target: RexTarget, blockId: string) {
@@ -369,6 +376,45 @@ describe("TerminalManager.open()", () => {
 	});
 });
 
+describe("TerminalManager.hide()", () => {
+	it("detaches a placed block back to the background without stopping it", async () => {
+		const { client, manager, snap } = await newRunningTerminal(TARGET_WITH_ANCHOR);
+		await manager.open(snap.id);
+		assert.equal(manager.view.get(snap.id)?.placement, "placed");
+
+		const result = await manager.hide(snap.id);
+		assert.deepEqual(client.detachCalls, [snap.blockId]);
+		assert.deepEqual(result, {
+			id: snap.id,
+			title: "dev server",
+			blockId: snap.blockId,
+			alreadyDetached: false,
+		});
+		assert.equal(manager.view.get(snap.id)?.placement, "detached");
+		assert.equal(manager.view.get(snap.id)?.status, "running");
+		await manager.disposeAll();
+	});
+
+	it("returns alreadyDetached without calling detachBlock when already detached", async () => {
+		const { client, manager, snap } = await newRunningTerminal();
+		const result = await manager.hide(snap.id);
+		assert.deepEqual(client.detachCalls, []);
+		assert.equal(result.alreadyDetached, true);
+		await manager.disposeAll();
+	});
+
+	it("throws for unknown or closed terminals", async () => {
+		const { client, manager, snap } = await newRunningTerminal();
+		await assert.rejects(() => manager.hide("bt-404"), /unknown terminal id/i);
+		client.emit({ type: "block_closed", blockId: snap.blockId });
+		await assert.rejects(
+			() => manager.hide(snap.id),
+			/is closed and can no longer be hidden in rex/i,
+		);
+		await manager.disposeAll();
+	});
+});
+
 describe("TerminalManager.send()", () => {
 	it("sends text, reporting utf-8 byte count", async () => {
 		const { client, manager, snap } = await newRunningTerminal();
@@ -459,7 +505,7 @@ describe("TerminalManager.send()", () => {
 });
 
 describe("background-terminals extension registration", () => {
-	it("registers the 6 bg_* tools, the message renderer, and the /ps command", () => {
+	it("registers the 7 bg_* tools, the message renderer, and the /ps command", () => {
 		const tools: Array<{ name: string }> = [];
 		const commands: string[] = [];
 		const renderers: string[] = [];
@@ -482,7 +528,7 @@ describe("background-terminals extension registration", () => {
 		bgTerminals(pi);
 		assert.deepEqual(
 			tools.map((tool) => tool.name).sort(),
-			["bg_kill", "bg_list", "bg_open", "bg_send", "bg_start", "bg_status"],
+			["bg_hide", "bg_kill", "bg_list", "bg_open", "bg_send", "bg_start", "bg_status"],
 		);
 		assert.deepEqual(commands, ["ps"]);
 		assert.deepEqual(renderers, ["background-terminal-result"]);

@@ -154,6 +154,10 @@ class MockRexClient implements RexClient {
 		const block = this.blocks.get(placement.blockId);
 		if (block) block.placement = "placed";
 	}
+	async detachBlock(_target: RexTarget, blockId: string) {
+		const block = this.blocks.get(blockId);
+		if (block) block.placement = "detached";
+	}
 	async focusBlock(_target: RexTarget, blockId: string) {
 		this.focusCalls.push(blockId);
 	}

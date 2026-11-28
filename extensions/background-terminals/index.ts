@@ -32,6 +32,8 @@ import { Type } from "typebox";
 import { formatExit, type TerminalSnapshot } from "./src/domain.ts";
 import { TerminalManager } from "./src/manager.ts";
 import {
+	BG_HIDE_PARAMETER_DESCRIPTIONS,
+	BG_HIDE_TOOL_DESCRIPTION,
 	BG_KILL_PARAMETER_DESCRIPTIONS,
 	BG_KILL_TOOL_DESCRIPTION,
 	BG_LIST_TOOL_DESCRIPTION,
@@ -45,6 +47,7 @@ import {
 	BG_START_TOOL_DESCRIPTION,
 	BG_STATUS_PARAMETER_DESCRIPTIONS,
 	BG_STATUS_TOOL_DESCRIPTION,
+	buildHideResult,
 	buildKillReport,
 	buildOpenResult,
 	buildSendResult,
@@ -479,6 +482,28 @@ export function createBackgroundTerminalsExtension(
 		});
 
 		pi.registerTool({
+			name: "bg_hide",
+			label: "Hide Background Terminal",
+			description: BG_HIDE_TOOL_DESCRIPTION,
+			parameters: Type.Object({
+				id: Type.String({ description: BG_HIDE_PARAMETER_DESCRIPTIONS.id }),
+			}),
+			async execute(_toolCallId, params) {
+				const mgr = await ensureInitialized();
+				if (!mgr) throw new Error(REX_UNAVAILABLE_ERROR);
+				const result = await mgr.hide(params.id);
+				return {
+					content: [{ type: "text", text: buildHideResult(result) }],
+					details: {
+						id: result.id,
+						blockId: result.blockId,
+						alreadyDetached: result.alreadyDetached,
+					},
+				};
+			},
+		});
+
+		pi.registerTool({
 			name: "bg_send",
 			label: "Send Input To Background Terminal",
 			description: BG_SEND_TOOL_DESCRIPTION,
@@ -494,7 +519,7 @@ export function createBackgroundTerminalsExtension(
 				),
 				press_enter: Type.Optional(
 					Type.Boolean({
-						description: BG_SEND_PARAMETER_DESCRIPTIONS.pressEnter,
+						description: BG_SEND_PARAMETER_DESCRIPTIONS.press_enter,
 					}),
 				),
 			}),

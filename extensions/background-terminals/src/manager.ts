@@ -144,6 +144,14 @@ export interface OpenResult {
 	readonly focused: boolean;
 }
 
+export interface HideResult {
+	readonly id: string;
+	readonly title: string;
+	readonly blockId: string;
+	/** True when the block was already detached from the session layout. */
+	readonly alreadyDetached: boolean;
+}
+
 export interface SendOptions {
 	/** Raw text written to the terminal's PTY. */
 	readonly text?: string;
@@ -178,6 +186,13 @@ export interface TerminalReadModel {
 	 * terminal's Rex block below the anchor pane (40% of the split, focused)
 	 * or focuses it when already placed. */
 	requestOpen(
+		id: string,
+		onDone?: (message: string, isError?: boolean) => void,
+	): void;
+	/** Fire-and-forget detach/hide (dashboard/detail `h`). Removes the
+	 * terminal's Rex block from the window layout without stopping its
+	 * process. */
+	requestHide(
 		id: string,
 		onDone?: (message: string, isError?: boolean) => void,
 	): void;
@@ -305,6 +320,30 @@ export class TerminalManager {
 								result.alreadyOpen
 									? `Focused ${id} in Rex`
 									: `Popped open ${id} in Rex`,
+							);
+						})
+						.catch((error: unknown) => {
+							onDone?.(boundedError(error), true);
+						}),
+				);
+			},
+			requestHide: (id, onDone) => {
+				const entry = self.entries.get(id);
+				if (!entry) {
+					onDone?.(
+						`Terminal ${id} is no longer tracked and cannot be hidden in Rex.`,
+						true,
+					);
+					return;
+				}
+				self.runCleanup(
+					self
+						.hide(id)
+						.then((result) => {
+							onDone?.(
+								result.alreadyDetached
+									? `${id} is already detached`
+									: `Hid ${id} back to background`,
 							);
 						})
 						.catch((error: unknown) => {
@@ -924,6 +963,54 @@ export class TerminalManager {
 		}
 		this.notify(id);
 		return { id, title: entry.snapshot.title, blockId: entry.snapshot.blockId, alreadyOpen: false, position, focused };
+	}
+
+	/** Detach a placed terminal block out of its Rex window without closing
+	 * it: the process keeps running in the background and can be popped back
+	 * open later with open(). */
+	async hide(id: string): Promise<HideResult> {
+		const entry = this.requireEntry(id);
+		const closedError = () =>
+			new Error(
+				`Terminal ${id} ("${entry.snapshot.title}") is closed and can no longer be hidden in Rex.`,
+			);
+		if (entry.closedObserved) throw closedError();
+
+		let placement = entry.snapshot.placement;
+		let missing = false;
+		try {
+			const blocks = await this.client.listBlocks(this.target);
+			const info = blocks.find((block) => block.blockId === entry.snapshot.blockId);
+			if (info) placement = info.placement;
+			else missing = true;
+		} catch {
+			// Rex hiccup: fall back to the snapshot's last known placement.
+		}
+		if (missing) {
+			entry.closedObserved = true;
+			throw closedError();
+		}
+
+		if (placement === "detached") {
+			entry.snapshot.placement = "detached";
+			this.notify(id);
+			return {
+				id,
+				title: entry.snapshot.title,
+				blockId: entry.snapshot.blockId,
+				alreadyDetached: true,
+			};
+		}
+
+		await this.client.detachBlock(this.target, entry.snapshot.blockId);
+		entry.snapshot.placement = "detached";
+		this.notify(id);
+		return {
+			id,
+			title: entry.snapshot.title,
+			blockId: entry.snapshot.blockId,
+			alreadyDetached: false,
+		};
 	}
 
 	/** Write text and/or send key presses to a running terminal's PTY. */
