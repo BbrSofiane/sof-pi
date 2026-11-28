@@ -1,0 +1,37 @@
+{
+  "cli_version": "0.11.4",
+  "checkpoint_id": "ad49e9d0dab6",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 9,
+  "files_touched": [
+    "README.md",
+    "extensions/background-terminals/index.ts",
+    "extensions/background-terminals/src/domain.ts",
+    "extensions/background-terminals/src/manager.ts",
+    "extensions/background-terminals/src/output.ts",
+    "extensions/background-terminals/src/prompt.ts",
+    "extensions/background-terminals/src/rex-client.ts",
+    "extensions/background-terminals/src/ui/output-view.ts",
+    "extensions/background-terminals/src/ui/ps.ts",
+    "package.json",
+    "skills/background-terminals/SKILL.md",
+    "tests/background-terminals/rex-client.test.ts"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ad/49e9d0dab6/0/metadata.json",
+      "transcript": "/ad/49e9d0dab6/0/full.jsonl",
+      "compact_transcript": "/ad/49e9d0dab6/0/transcript.jsonl",
+      "content_hash": "/ad/49e9d0dab6/0/content_hash.txt",
+      "prompt": "/ad/49e9d0dab6/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 1360030,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 11689525,
+    "output_tokens": 59830,
+    "api_call_count": 81
+  }
+}

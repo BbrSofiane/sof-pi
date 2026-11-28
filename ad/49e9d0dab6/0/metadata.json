@@ -1,0 +1,134 @@
+{
+  "cli_version": "0.11.4",
+  "checkpoint_id": "ad49e9d0dab6",
+  "session_id": "01a2232c-5002-7709-8c1c-98da7feb05f7",
+  "strategy": "manual-commit",
+  "created_at": "2026-11-28T18:17:21.742533Z",
+  "branch": "main",
+  "checkpoints_count": 9,
+  "save_step_count": 9,
+  "files_touched": [
+    "README.md",
+    "extensions/background-terminals/index.ts",
+    "extensions/background-terminals/src/domain.ts",
+    "extensions/background-terminals/src/manager.ts",
+    "extensions/background-terminals/src/output.ts",
+    "extensions/background-terminals/src/prompt.ts",
+    "extensions/background-terminals/src/rex-client.ts",
+    "extensions/background-terminals/src/ui/output-view.ts",
+    "extensions/background-terminals/src/ui/ps.ts",
+    "package.json",
+    "skills/background-terminals/SKILL.md",
+    "tests/background-terminals/rex-client.test.ts"
+  ],
+  "agent": "Pi",
+  "model": "gemini-4-neon",
+  "turn_id": "3eff1e75715c",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 1360030,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 11689525,
+    "output_tokens": 59830,
+    "api_call_count": 81
+  },
+  "session_metrics": {
+    "turn_count": 9
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-11-28T18:17:21.698499Z",
+    "agent_lines": 2623,
+    "agent_removed": 1164,
+    "human_added": 1971,
+    "human_modified": 6,
+    "human_removed": 0,
+    "total_committed": 4594,
+    "total_lines_changed": 5764,
+    "agent_percentage": 65.70090215128384,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 764,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "README.md": 6,
+        "docs/wacli-migration-review.md": 156,
+        "prompts/writing-feedback.md": 80,
+        "scripts/README.md": 83,
+        "scripts/rex-vm-setup.sh": 326,
+        "workflows/factory-terminal-ui.js": 53,
+        "workflows/factory-ux-fixes.js": 60
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 764,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 764,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2444,
+      "agent_lines_removed": 800
+    },
+    {
+      "checkpoint_number": 5,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 3559,
+      "agent_lines_removed": 804
+    },
+    {
+      "checkpoint_number": 6,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 4376,
+      "agent_lines_removed": 831
+    },
+    {
+      "checkpoint_number": 7,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 4376,
+      "agent_lines_removed": 831
+    },
+    {
+      "checkpoint_number": 8,
+      "user_lines_added": 53,
+      "user_lines_removed": 0,
+      "agent_lines_added": 5269,
+      "agent_lines_removed": 1165,
+      "user_added_per_file": {
+        "tests/background-terminals/rex-client.test.ts": 53
+      }
+    },
+    {
+      "checkpoint_number": 9,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 5364,
+      "agent_lines_removed": 1164
+    },
+    {
+      "checkpoint_number": 10,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 5364,
+      "agent_lines_removed": 1164
+    }
+  ]
+}
