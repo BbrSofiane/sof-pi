@@ -1,0 +1,93 @@
+{
+  "cli_version": "0.11.4",
+  "checkpoint_id": "28e34a475b79",
+  "session_id": "01a2232c-5002-7709-8c1c-98da7feb05f7",
+  "strategy": "manual-commit",
+  "created_at": "2026-11-28T18:26:15.386979Z",
+  "branch": "main",
+  "checkpoints_count": 3,
+  "save_step_count": 4,
+  "files_touched": [
+    "README.md"
+  ],
+  "agent": "Pi",
+  "model": "gemini-4-neon",
+  "turn_id": "834f9e0f57a1",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 1710786,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 19547294,
+    "output_tokens": 77966,
+    "api_call_count": 111
+  },
+  "session_metrics": {
+    "turn_count": 13
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-11-28T18:26:15.333118Z",
+    "agent_lines": 0,
+    "agent_removed": 0,
+    "human_added": 265,
+    "human_modified": 7,
+    "human_removed": 0,
+    "total_committed": 271,
+    "total_lines_changed": 285,
+    "agent_percentage": 0,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 758,
+      "user_lines_removed": 0,
+      "agent_lines_added": 6,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "docs/wacli-migration-review.md": 156,
+        "prompts/writing-feedback.md": 80,
+        "scripts/README.md": 83,
+        "scripts/rex-vm-setup.sh": 326,
+        "workflows/factory-terminal-ui.js": 53,
+        "workflows/factory-ux-fixes.js": 60
+      }
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 758,
+      "user_lines_removed": 0,
+      "agent_lines_added": 6,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "docs/wacli-migration-review.md": 156,
+        "prompts/writing-feedback.md": 80,
+        "scripts/README.md": 83,
+        "scripts/rex-vm-setup.sh": 326,
+        "workflows/factory-terminal-ui.js": 53,
+        "workflows/factory-ux-fixes.js": 60
+      }
+    },
+    {
+      "checkpoint_number": 5,
+      "user_lines_added": 758,
+      "user_lines_removed": 0,
+      "agent_lines_added": 6,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "docs/wacli-migration-review.md": 156,
+        "prompts/writing-feedback.md": 80,
+        "scripts/README.md": 83,
+        "scripts/rex-vm-setup.sh": 326,
+        "workflows/factory-terminal-ui.js": 53,
+        "workflows/factory-ux-fixes.js": 60
+      }
+    }
+  ]
+}
