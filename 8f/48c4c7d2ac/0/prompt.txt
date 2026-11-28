@@ -1,0 +1,21 @@
+Look at my backgorund terminal extension, I want to replace the implementation to use rex. What would that look like?
+
+---
+
+1. Let's go with detached blocks with pop-outs
+2. Rex-only, if rex isn't installed just notify the user (no need to set an env variable)
+3. what's the purpose of each tool - bg_send to send commands but what would bg_open does different from bg_start?
+
+---
+
+Ok makes sense let's go ahead and add both bg_open and bg_send. 
+
+Breakdown the work into vertical slices that allows you to validate e2e functionality. Use workers to implement the changes, use a reviewer to check the implementation and you validate that the implementation work. If you have any questions let me know
+
+---
+
+Ok I've reloaded my session start a background terminal run
+
+---
+
+Commit and push our changes
