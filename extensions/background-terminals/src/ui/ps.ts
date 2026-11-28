@@ -193,6 +193,7 @@ class TerminalDashboard implements Component {
 		this.keybindings = keybindings;
 		this.view = view;
 		this.selection = selection;
+		this.done = done;
 		// Elapsed times and output sizes tick along at 1Hz.
 		this.ticker = setInterval(() => this.tui.requestRender(), 1000);
 		// Listening ports/status are event-driven via the manager, but events

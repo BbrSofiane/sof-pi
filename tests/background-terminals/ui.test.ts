@@ -18,6 +18,7 @@ import {
 	sanitizeText,
 } from "../../extensions/background-terminals/src/ui/output-view.ts";
 import {
+	openTerminalPicker,
 	reconcileDashboardSelection,
 } from "../../extensions/background-terminals/src/ui/ps.ts";
 import type {
@@ -575,6 +576,67 @@ describe("TerminalReadModel.requestOpen", () => {
 		await until(() => messages.length === 1);
 		assert.equal(messages[0].isError, true);
 		assert.match(messages[0].message, /bt-404/);
+		await manager.disposeAll();
+	});
+});
+
+describe("openTerminalPicker (/ps overlay)", () => {
+	it("opens dashboard, confirms into detail view, pops out with o, and cancels cleanly", async () => {
+		const { manager, client } = newManager();
+		const snap = await manager.start({ command: "echo hi", title: "demo", cwd: "/tmp" });
+		client.blocks.get(snap.blockId)!.output = "hi from rex";
+
+		const stubTui = { terminal: { rows: 24 }, requestRender() {} };
+		const stubTheme = {
+			fg: (_color: string, text: string) => text,
+			bold: (text: string) => text,
+		};
+		const stubKeybindings = {
+			matches(data: string, binding: string) {
+				if (binding === "tui.select.confirm") return data === "\r";
+				if (binding === "tui.select.cancel") return data === "\x1b";
+				return false;
+			},
+			getKeys(binding: string) {
+				if (binding === "tui.select.confirm") return ["enter"];
+				if (binding === "tui.select.cancel") return ["esc"];
+				return [binding];
+			},
+		};
+
+		let stage = 0;
+		const renderedStages: string[] = [];
+		const stubCtx = {
+			ui: {
+				notify() {},
+				custom(factory: (tui: unknown, theme: unknown, kb: unknown, done: (v: unknown) => void) => { render(w: number): string[]; handleInput(d: string): void; dispose(): void }) {
+					return new Promise((resolve) => {
+						const component = factory(stubTui, stubTheme, stubKeybindings, resolve);
+						renderedStages.push(component.render(100).join("\n"));
+						if (stage === 0) {
+							// Dashboard -> confirm opens detail view
+							stage++;
+							component.handleInput("\r");
+						} else if (stage === 1) {
+							// Detail view -> 'o' pops out, then esc returns to dashboard
+							stage++;
+							component.handleInput("o");
+							component.handleInput("\x1b");
+						} else {
+							// Dashboard -> esc exits picker
+							component.handleInput("\x1b");
+						}
+					});
+				},
+			},
+		};
+
+		await openTerminalPicker(stubCtx as never, manager.view);
+		assert.equal(renderedStages.length, 3);
+		assert.match(renderedStages[0], /Background terminals/);
+		assert.match(renderedStages[1], /demo/);
+		await until(() => client.moveCalls.length === 1);
+		assert.equal(client.blocks.get(snap.blockId)!.placement, "placed");
 		await manager.disposeAll();
 	});
 });
