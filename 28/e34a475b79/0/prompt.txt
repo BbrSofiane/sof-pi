@@ -54,3 +54,7 @@ To report this crash: run `pi -r` to resume the session, then run /bug. The cras
 ---
 
 Ok let's try again
+
+---
+
+Let's add h and bg_hide
