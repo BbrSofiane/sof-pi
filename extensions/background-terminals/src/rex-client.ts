@@ -355,14 +355,47 @@ function isEnoent(error: unknown): boolean {
 	return isRecord(error) && error.code === "ENOENT";
 }
 
+/** True iff `error` is the reason an AbortSignal was aborted with. */
+export function isAbortError(error: unknown): boolean {
+	return (
+		isRecord(error) &&
+		(error.name === "AbortError" || error.code === "ABORT_ERR")
+	);
+}
+
+/** The Error an aborted signal rejects with (DOMException AbortError when
+ * available, plain Error otherwise). */
+function abortError(signal?: AbortSignal): Error {
+	if (signal?.aborted && signal.reason instanceof Error) return signal.reason;
+	const error = new Error("The operation was aborted");
+	error.name = "AbortError";
+	return error;
+}
+
+/** Throw the abort reason if the signal has fired. Used to guard each Rex CLI
+ * call so an aborted caller never spawns the next `rex` process. */
+function throwIfAborted(signal?: AbortSignal): void {
+	if (signal?.aborted) throw abortError(signal);
+}
+
 interface RunResult {
 	stdout: string;
 }
 
 /** Run `rex <args>`, optionally writing a JSON payload to stdin. Bounded by a
- * timeout; rejects with a friendly message on ENOENT or non-zero exit. */
-function runRex(args: string[], stdinPayload?: unknown): Promise<RunResult> {
+ * timeout; rejects with a friendly message on ENOENT or non-zero exit. When
+ * `signal` aborts, the in-flight `rex` child is killed and the promise rejects
+ * promptly with the abort reason (never waits for the timeout). */
+function runRex(
+	args: string[],
+	stdinPayload?: unknown,
+	signal?: AbortSignal,
+): Promise<RunResult> {
 	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(abortError(signal));
+			return;
+		}
 		let child;
 		try {
 			child = spawn("rex", args, {
@@ -381,11 +414,40 @@ function runRex(args: string[], stdinPayload?: unknown): Promise<RunResult> {
 		const stdout: Buffer[] = [];
 		const stderr: Buffer[] = [];
 		let settled = false;
+		const cleanup = () => {
+			if (signal) signal.removeEventListener("abort", onAbort);
+		};
+		const settleResolve = (result: RunResult) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			resolve(result);
+		};
 		const fail = (error: unknown) => {
 			if (settled) return;
 			settled = true;
+			cleanup();
 			reject(error);
 		};
+		const onAbort = () => {
+			// Kill the in-flight rex child so an aborted check (e.g.
+			// session_shutdown) never waits on it, then reject promptly. Destroy
+			// the stdio pipes too: an orphaned grandchild holding the write end
+			// would otherwise keep the 'close' event (and the pipes) pending.
+			try {
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+			} catch {
+				// Streams may already be gone.
+			}
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// Already gone.
+			}
+			fail(abortError(signal));
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
 
 		child.once("error", (error) => {
 			fail(
@@ -403,15 +465,15 @@ function runRex(args: string[], stdinPayload?: unknown): Promise<RunResult> {
 		});
 		child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
 		child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
-		child.once("close", (code, signal) => {
+		child.once("close", (code, closeSignal) => {
 			if (settled) return;
 			const stderrText = Buffer.concat(stderr).toString("utf8").trim();
 			if (code === 0) {
-				settled = true;
-				resolve({ stdout: Buffer.concat(stdout).toString("utf8") });
+				settleResolve({ stdout: Buffer.concat(stdout).toString("utf8") });
 				return;
 			}
-			const how = signal !== null ? `killed by ${signal}` : `exit code ${code ?? "?"}`;
+			const how =
+				closeSignal !== null ? `killed by ${closeSignal}` : `exit code ${code ?? "?"}`;
 			fail(
 				new RexCliError(
 					`rex ${args[0]} failed (${how})${stderrText ? `: ${stderrText}` : ""}`,
@@ -429,8 +491,12 @@ function runRex(args: string[], stdinPayload?: unknown): Promise<RunResult> {
 	});
 }
 
-async function runRexJson<T>(args: string[], stdinPayload?: unknown): Promise<T> {
-	const { stdout } = await runRex(args, stdinPayload);
+async function runRexJson<T>(
+	args: string[],
+	stdinPayload?: unknown,
+	signal?: AbortSignal,
+): Promise<T> {
+	const { stdout } = await runRex(args, stdinPayload, signal);
 	try {
 		return JSON.parse(stdout) as T;
 	} catch {
@@ -453,14 +519,14 @@ interface RexLsSession {
 }
 
 /** Find (prefer label "pi-bg") or create a session when `rex whoami` reports
- * none — i.e. pi was launched outside Rex. */
-async function resolveFallbackSession(): Promise<RexTarget> {
-	let sessions: unknown;
-	try {
-		sessions = await runRexJson<unknown>(["ls", "--json"]);
-	} catch {
-		sessions = undefined;
-	}
+ * none — i.e. pi was launched outside Rex. A failed/killed `rex ls --json`
+ * propagates (never treated as an empty list): falling through to `rex new`
+ * on a swallowed error is exactly how duplicate `pi-bg` sessions get created
+ * when a short-lived pi is SIGTERMed mid-check. Aborting `signal` rejects
+ * before any `rex new` is spawned. */
+async function resolveFallbackSession(signal?: AbortSignal): Promise<RexTarget> {
+	throwIfAborted(signal);
+	const sessions = await runRexJson<unknown>(["ls", "--json"], undefined, signal);
 	const list: RexLsSession[] = Array.isArray(sessions)
 		? (sessions as RexLsSession[])
 		: isRecord(sessions) && Array.isArray(sessions.sessions)
@@ -478,11 +544,14 @@ async function resolveFallbackSession(): Promise<RexTarget> {
 		const sessionId = sessionIdOf(existing);
 		if (sessionId) return { sessionId };
 	}
-	const created = await runRexJson<{ session_id?: string }>([
-		"new",
-		"pi-bg",
-		"--json",
-	]);
+	// Never create a session after the caller was aborted (e.g. pi is shutting
+	// down while this check was in flight).
+	throwIfAborted(signal);
+	const created = await runRexJson<{ session_id?: string }>(
+		["new", "pi-bg", "--json"],
+		undefined,
+		signal,
+	);
 	if (!created.session_id) {
 		throw new RexCliError("rex new did not return a session_id");
 	}
@@ -490,12 +559,18 @@ async function resolveFallbackSession(): Promise<RexTarget> {
 }
 
 /** Check that Rex is installed and reachable, and resolve which session the
- * background terminals should live in. Never throws. */
-export async function checkRexAvailable(): Promise<RexAvailabilityResult> {
+ * background terminals should live in. Never throws. When `signal` aborts,
+ * in-flight `rex` children are killed and the result is `{ ok: false }` with
+ * an aborted reason — no session is created. */
+export async function checkRexAvailable(
+	signal?: AbortSignal,
+): Promise<RexAvailabilityResult> {
+	if (signal?.aborted) return { ok: false, reason: "aborted" };
 	let whoami: WhoamiOutput;
 	try {
-		whoami = await runRexJson<WhoamiOutput>(["whoami", "--json"]);
+		whoami = await runRexJson<WhoamiOutput>(["whoami", "--json"], undefined, signal);
 	} catch (error) {
+		if (isAbortError(error)) return { ok: false, reason: "aborted" };
 		if (isEnoent(error) || error instanceof RexCliError) {
 			return {
 				ok: false,
@@ -519,9 +594,11 @@ export async function checkRexAvailable(): Promise<RexAvailabilityResult> {
 		};
 	}
 	// Inside a plain terminal: rex works, but no session is bound to this env.
+	throwIfAborted(signal);
 	try {
-		return { ok: true, target: await resolveFallbackSession() };
+		return { ok: true, target: await resolveFallbackSession(signal) };
 	} catch (error) {
+		if (isAbortError(error)) return { ok: false, reason: "aborted" };
 		return {
 			ok: false,
 			reason: `could not find or create a Rex session: ${error instanceof Error ? error.message : String(error)}`,

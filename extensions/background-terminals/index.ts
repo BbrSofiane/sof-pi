@@ -14,9 +14,13 @@
  * "N background terminal(s) running • /ps to view". `/ps` opens a full-screen
  * overlay (list → read-only detail with the merged output stream).
  *
- * The manager is constructed lazily in session_start after a Rex availability
- * check (single-flight promise): when Rex is unavailable the user is warned
- * once and tool calls fail with a clear error instead.
+ * The manager is constructed lazily on the first bg_* tool call or /ps (NOT
+ * in session_start — merely starting pi, e.g. a short-lived headless
+ * `pi --mode rpc` probe, must never create a Rex session) after a Rex
+ * availability check (single-flight promise): when Rex is unavailable the
+ * user is warned once and tool calls fail with a clear error instead.
+ * session_shutdown aborts the in-flight check so no `rex new pi-bg` is spawned
+ * after shutdown has begun.
  */
 
 import * as fs from "node:fs";
@@ -74,7 +78,7 @@ const WIDGET_KEY = "background-terminals";
 /** Seam for tests: swap the Rex availability check and client construction.
  * All hooks are registered the same way either way. */
 export interface BackgroundTerminalsDeps {
-	checkRexAvailable?: () => Promise<RexAvailabilityResult>;
+	checkRexAvailable?: (signal?: AbortSignal) => Promise<RexAvailabilityResult>;
 	createRexClient?: () => RexClient;
 }
 
@@ -178,21 +182,35 @@ export function createBackgroundTerminalsExtension(
 			if (sessionContext?.isIdle()) flushResults();
 		};
 
-		// Construct the manager lazily in session_start (NOT in the factory — pi
-		// docs warn: do not spawn/start background resources in the factory; defer
-		// to session_start). The Rex availability check is a fast local CLI call
-		// (~20ms) run once via a single-flight promise; tool calls that race the
-		// init await the same promise. When Rex is unavailable the user is warned
-		// once, the single-flight promise is cleared so later tool / /ps calls
-		// re-check availability, and every bg_* tool fails with a clear error.
+		// Construct the manager lazily on the first bg_* tool / /ps call — never
+		// in session_start and never in the factory (pi docs warn: do not
+		// spawn/start background resources in the factory). Starting pi alone
+		// (especially short-lived headless/RPC sessions launched outside Rex)
+		// must not touch Rex state: the availability check resolves (or creates)
+		// a `pi-bg` session when `rex whoami` has no session_id, so running it
+		// eagerly makes every pi probe spawn a duplicate Rex session. The check
+		// is a fast local CLI call (~20ms) run once via a single-flight promise;
+		// tool calls that race the init await the same promise. When Rex is
+		// unavailable the user is warned once, the single-flight promise is
+		// cleared so later tool / /ps calls re-check availability, and every
+		// bg_* tool fails with a clear error. The session-scoped AbortController
+		// is aborted by session_shutdown so an in-flight check is killed and no
+		// `rex new pi-bg` runs after shutdown has begun.
 		let initPromise: Promise<void> | undefined;
 		let shuttingDown = false;
 		let warnedUnavailable = false;
+		let sessionAbort = new AbortController();
 		const ensureInitialized = async (): Promise<TerminalManager | undefined> => {
 			if (shuttingDown) return undefined;
 			if (!initPromise) {
 				initPromise = (async () => {
-					const availability = await checkAvailability();
+					const availability = await checkAvailability(sessionAbort.signal);
+					if (shuttingDown) {
+						// Shutdown began while the check was in flight (the abort made
+						// it resolve not-ok): do not warn, do not build a manager.
+						initPromise = undefined;
+						return;
+					}
 					if (!availability.ok) {
 						// Warn once per session; later calls retry the check.
 						if (!warnedUnavailable) {
@@ -235,7 +253,12 @@ export function createBackgroundTerminalsExtension(
 			if (ctx.hasUI) ui = ctx.ui;
 			shuttingDown = false;
 			warnedUnavailable = false;
-			void ensureInitialized();
+			sessionAbort = new AbortController();
+			// Deliberately NO ensureInitialized() here: merely starting pi —
+			// in any mode, but especially headless/RPC sessions launched outside
+			// Rex — must not create a `pi-bg` Rex session. Init happens lazily
+			// on the first bg_* tool call or /ps, in UI and non-UI sessions
+			// alike: no Rex session exists until a bg_* tool or /ps is used.
 		});
 
 		// Drain deferred results when the agent settles: together with the
@@ -256,10 +279,14 @@ export function createBackgroundTerminalsExtension(
 		pi.on("session_shutdown", async () => {
 			sessionContext = undefined;
 			// NEVER initialize during shutdown: an availability check here could
-			// create a manager nobody disposes. Capture the pending init, stop new
-			// ones, and dispose whatever exists (including a manager an in-flight
-			// init creates while we wait — ensureInitialized checks shuttingDown).
+			// create a manager nobody disposes. Abort the in-flight check first
+			// (kills any running `rex` child, and resolveFallbackSession will not
+			// spawn `rex new pi-bg` after the abort), then capture the pending
+			// init, stop new ones, and dispose whatever exists (including a
+			// manager an in-flight init creates while we wait — ensureInitialized
+			// checks shuttingDown).
 			shuttingDown = true;
+			sessionAbort.abort();
 			resultDelivery.clear();
 			const pending = initPromise;
 			initPromise = undefined;

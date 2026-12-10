@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import {
+	checkRexAvailable,
 	createCliRexClient,
 	normalizeBlockList,
 	normalizePortsInfo,
@@ -344,5 +345,195 @@ describe("CLI error propagation", () => {
 			process.env.PATH = prevPath;
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
+	});
+});
+
+// --- checkRexAvailable against a fake `rex` binary ----------------------------
+
+/** Install a fake `rex` on PATH that logs every invocation ("$*") to a log
+ * file, then runs `body(logFile)`. Restores PATH and removes the dir after. */
+async function withFakeRex(
+	body: (logFile: string) => string,
+	fn: (ctx: { logFile: string; readLog: () => string[] }) => Promise<void>,
+): Promise<void> {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rex-fake-"));
+	const logFile = path.join(tmpDir, "rex.log");
+	const fakeRex = path.join(tmpDir, "rex");
+	fs.writeFileSync(
+		fakeRex,
+		`#!/bin/sh\necho "$*" >> ${JSON.stringify(logFile)}\n${body(logFile)}\n`,
+		{ mode: 0o755 },
+	);
+	const prevPath = process.env.PATH;
+	process.env.PATH = `${tmpDir}${path.delimiter}${prevPath ?? ""}`;
+	try {
+		await fn({
+			logFile,
+			readLog: () =>
+				fs.existsSync(logFile)
+					? fs
+							.readFileSync(logFile, "utf8")
+							.split("\n")
+							.map((line) => line.trim())
+							.filter(Boolean)
+					: [],
+		});
+	} finally {
+		process.env.PATH = prevPath;
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
+describe("checkRexAvailable (fake rex CLI)", () => {
+	it("uses the bound session from rex whoami without listing or creating sessions", async () => {
+		await withFakeRex(
+			() => `case "$1" in
+  whoami) echo '{"session_id":"session:bound","block_id":"block:1"}' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac`,
+			async ({ readLog }) => {
+				const result = await checkRexAvailable();
+				assert.deepEqual(result, {
+					ok: true,
+					target: { sessionId: "session:bound", anchorBlockId: "block:1" },
+				});
+				assert.deepEqual(readLog(), ["whoami --json"]);
+			},
+		);
+	});
+
+	it("reuses an existing pi-bg session instead of creating a new one", async () => {
+		await withFakeRex(
+			() => `case "$1" in
+  whoami) echo '{}' ;;
+  ls) echo '[{"session_id":"session:existing","label":"pi-bg"}]' ;;
+  new) echo '{"session_id":"session:new"}' ;;
+esac`,
+			async ({ readLog }) => {
+				const result = await checkRexAvailable();
+				assert.deepEqual(result, {
+					ok: true,
+					target: { sessionId: "session:existing" },
+				});
+				assert.ok(
+					!readLog().some((line) => line.startsWith("new ")),
+					"must not create a session when one already exists",
+				);
+			},
+		);
+	});
+
+	it("creates a pi-bg session when rex ls succeeds but lists none", async () => {
+		await withFakeRex(
+			() => `case "$1" in
+  whoami) echo '{}' ;;
+  ls) echo '[]' ;;
+  new) echo '{"session_id":"session:created"}' ;;
+esac`,
+			async ({ readLog }) => {
+				const result = await checkRexAvailable();
+				assert.deepEqual(result, {
+					ok: true,
+					target: { sessionId: "session:created" },
+				});
+				assert.deepEqual(
+					readLog().filter((line) => line.startsWith("new ")),
+					["new pi-bg --json"],
+					"exactly one session is created",
+				);
+			},
+		);
+	});
+
+	it("propagates a failed rex ls --json and NEVER falls through to rex new", async () => {
+		await withFakeRex(
+			() => `case "$1" in
+  whoami) echo '{}' ;;
+  ls) echo 'rex server unreachable' >&2; exit 1 ;;
+  new) echo '{"session_id":"session:new"}' ;;
+esac`,
+			async ({ readLog }) => {
+				const result = await checkRexAvailable();
+				assert.equal(result.ok, false);
+				assert.match(
+					(result as { reason: string }).reason,
+					/could not find or create a Rex session: rex ls failed \(exit code 1\): rex server unreachable/,
+				);
+				assert.ok(
+					!readLog().some((line) => line.startsWith("new ")),
+					"rex new must never run after a failed/killed rex ls (no duplicate pi-bg sessions)",
+				);
+			},
+		);
+	});
+
+	it("reports unavailable when rex whoami itself fails", async () => {
+		await withFakeRex(
+			() => `case "$1" in
+  whoami) echo 'boom' >&2; exit 1 ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac`,
+			async ({ readLog }) => {
+				const result = await checkRexAvailable();
+				assert.equal(result.ok, false);
+				assert.match(
+					(result as { reason: string }).reason,
+					/CLI is not installed or its server is unreachable/,
+				);
+				assert.deepEqual(readLog(), ["whoami --json"]);
+			},
+		);
+	});
+
+	it("aborting the signal kills the in-flight rex ls and never spawns rex new", async () => {
+		await withFakeRex(
+			(logFile) => `case "$1" in
+  whoami) echo '{}' ;;
+  ls) echo "ls-start" >> ${JSON.stringify(logFile)}; sleep 30; echo "ls-end" >> ${JSON.stringify(logFile)}; echo '[]' ;;
+  new) echo '{"session_id":"session:new"}' ;;
+esac`,
+			async ({ readLog }) => {
+				const controller = new AbortController();
+				const start = Date.now();
+				const promise = checkRexAvailable(controller.signal);
+				setTimeout(() => controller.abort(), 50);
+				const result = await promise;
+				const elapsed = Date.now() - start;
+				assert.equal(result.ok, false);
+				assert.equal((result as { reason: string }).reason, "aborted");
+				assert.ok(
+					elapsed < 5_000,
+					`abort must resolve promptly instead of waiting on rex (took ${elapsed}ms)`,
+				);
+				assert.ok(
+					readLog().some((line) => line.startsWith("ls ")),
+					"rex ls was started before the abort",
+				);
+				assert.ok(
+					!readLog().some((line) => line.startsWith("new ")),
+					"rex new must never run after the abort",
+				);
+				// Give the killed child a moment: it must never reach the end of
+				// its sleeping branch (proof it was killed, not awaited).
+				await new Promise((resolve) => setTimeout(resolve, 150));
+				assert.ok(
+					!readLog().some((line) => line === "ls-end"),
+					"the in-flight rex ls child was killed on abort",
+				);
+			},
+		);
+	});
+
+	it("returns not-ok immediately when the signal is already aborted", async () => {
+		await withFakeRex(
+			() => `echo '{"session_id":"session:x"}'`,
+			async ({ readLog }) => {
+				const controller = new AbortController();
+				controller.abort();
+				const result = await checkRexAvailable(controller.signal);
+				assert.deepEqual(result, { ok: false, reason: "aborted" });
+				assert.deepEqual(readLog(), [], "no rex command runs on an aborted signal");
+			},
+		);
 	});
 });

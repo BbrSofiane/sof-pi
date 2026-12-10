@@ -1,4 +1,7 @@
 import { strict as assert } from "node:assert";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import bgTerminals, {
@@ -729,11 +732,16 @@ describe("background-terminals tools end-to-end (mock Rex client)", () => {
 			},
 			createRexClient: () => client,
 		});
+		// session_start alone must NOT run the availability check (starting pi
+		// must never create a Rex session); the first tool call triggers it.
 		await harness.sessionStart();
-		assert.equal(checkCalls, 1);
-		assert.equal(harness.notifications.length, 1, "warned once");
+		assert.equal(checkCalls, 0, "session_start must not check Rex availability");
+		assert.equal(harness.notifications.length, 0);
 
 		// Unavailable: every tool fails with the clear error and re-checks.
+		await assert.rejects(() => harness.call("bg_list", {}), /require Rex/);
+		assert.equal(checkCalls, 1);
+		assert.equal(harness.notifications.length, 1, "warned once");
 		await assert.rejects(() => harness.call("bg_list", {}), /require Rex/);
 		assert.equal(checkCalls, 2, "failed init must not be cached");
 		await assert.rejects(() => harness.call("bg_list", {}), /require Rex/);
@@ -752,5 +760,135 @@ describe("background-terminals tools end-to-end (mock Rex client)", () => {
 		assert.match(listing.content[0].text, /No background terminals/);
 		assert.equal(harness.notifications.length, 1);
 		await harness.sessionShutdown();
+	});
+
+	it("session_start does not check Rex availability in UI or headless mode — init is deferred to the first bg_* call", async () => {
+		for (const hasUI of [true, false]) {
+			let checkCalls = 0;
+			const client = new MockRexClient();
+			const harness = createHarness({
+				checkRexAvailable: async () => {
+					checkCalls++;
+					return okAvailability();
+				},
+				createRexClient: () => client,
+			});
+			harness.ctx.hasUI = hasUI;
+			await harness.sessionStart();
+			assert.equal(
+				checkCalls,
+				0,
+				`session_start (hasUI=${hasUI}) must not check Rex availability`,
+			);
+			// The first bg_* tool call initializes lazily.
+			const listing = (await harness.call("bg_list", {})) as {
+				content: Array<{ text: string }>;
+			};
+			assert.match(listing.content[0].text, /No background terminals/);
+			assert.equal(checkCalls, 1, "first tool call runs the check exactly once");
+			// A second call reuses the cached init.
+			await harness.call("bg_list", {});
+			assert.equal(checkCalls, 1, "successful init is cached (single-flight)");
+			await harness.sessionShutdown();
+		}
+	});
+
+	it("session_shutdown during an in-flight availability check aborts it cleanly and never initializes", async () => {
+		let checkCalls = 0;
+		let seenSignal: AbortSignal | undefined;
+		const client = new MockRexClient();
+		const harness = createHarness({
+			checkRexAvailable: (signal?: AbortSignal) => {
+				checkCalls++;
+				seenSignal = signal;
+				return new Promise((resolve) => {
+					// Simulate a slow check that only resolves once aborted (the
+					// real CLI client kills the rex child and rejects on abort).
+					signal?.addEventListener(
+						"abort",
+						() => resolve({ ok: false as const, reason: "aborted" }),
+						{ once: true },
+					);
+				});
+			},
+			createRexClient: () => client,
+		});
+		await harness.sessionStart();
+		assert.equal(checkCalls, 0, "session_start must not start the check");
+
+		// Start a bg_* call whose availability check stays in flight, then shut
+		// the session down while it is running.
+		const pendingCall = harness.call("bg_list", {});
+		await until(() => checkCalls === 1, "check did not start");
+		assert.ok(seenSignal instanceof AbortSignal, "the check receives an AbortSignal");
+		await harness.sessionShutdown();
+		assert.ok(seenSignal!.aborted, "shutdown aborts the in-flight check");
+		await assert.rejects(() => pendingCall, /require Rex/);
+		assert.equal(harness.notifications.length, 0, "no warning for an aborted check");
+
+		// After shutdown, tool calls fail immediately without re-checking.
+		await assert.rejects(() => harness.call("bg_list", {}), /require Rex/);
+		assert.equal(checkCalls, 1, "no new availability check after shutdown");
+	});
+
+	it("headless session_start with the real CLI client runs no rex command; the first bg_* call creates exactly one pi-bg session", async () => {
+		// Fake `rex` on PATH that logs every invocation and answers:
+		// whoami → no bound session (pi launched outside Rex), ls → no
+		// sessions, new → a fresh pi-bg session.
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rex-fake-ext-"));
+		const logFile = path.join(tmpDir, "rex.log");
+		const fakeRex = path.join(tmpDir, "rex");
+		fs.writeFileSync(
+			fakeRex,
+			`#!/bin/sh\necho "$*" >> ${JSON.stringify(logFile)}\ncase "$1" in\n  whoami) echo '{}' ;;\n  ls) echo '[]' ;;\n  new) echo '{"session_id":"session:pi-bg-1"}' ;;\n  *) echo "unexpected: $*" >&2; exit 1 ;;\nesac\n`,
+			{ mode: 0o755 },
+		);
+		const prevPath = process.env.PATH;
+		process.env.PATH = `${tmpDir}${path.delimiter}${prevPath ?? ""}`;
+		try {
+			const readLog = () =>
+				fs.existsSync(logFile)
+					? fs
+							.readFileSync(logFile, "utf8")
+							.split("\n")
+							.map((line) => line.trim())
+							.filter(Boolean)
+					: [];
+			// No deps: the real checkRexAvailable + createCliRexClient.
+			const harness = createHarness();
+			harness.ctx.hasUI = false; // headless / `pi --mode rpc` probe
+			await harness.sessionStart();
+			assert.deepEqual(
+				readLog(),
+				[],
+				"starting pi (even headless) must not run any rex command or create a session",
+			);
+
+			const listing = (await harness.call("bg_list", {})) as {
+				content: Array<{ text: string }>;
+			};
+			assert.match(listing.content[0].text, /No background terminals/);
+			assert.deepEqual(
+				readLog().filter((line) => line.startsWith("new ")),
+				["new pi-bg --json"],
+				"the first bg_* call creates exactly one pi-bg session",
+			);
+
+			// The successful init is cached: further listings spawn no new session.
+			await harness.call("bg_list", {});
+			assert.deepEqual(
+				readLog().filter((line) => line.startsWith("new ")),
+				["new pi-bg --json"],
+			);
+			await harness.sessionShutdown();
+			assert.deepEqual(
+				readLog().filter((line) => line.startsWith("new ")),
+				["new pi-bg --json"],
+				"shutdown must not create another session",
+			);
+		} finally {
+			process.env.PATH = prevPath;
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
 	});
 });
