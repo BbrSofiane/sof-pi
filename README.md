@@ -32,6 +32,12 @@ sof-pi/
 | **[whatsapp](./skills/whatsapp)** | Send a WhatsApp message (text or media) or inspect a [ruwa](https://github.com/oqva-digital/ruwa) WhatsApp instance from the terminal — look up contacts, list chats, list messages, show the pairing QR, pair via phone code, or list sessions. A `uv` inline-script CLI (`httpx`) wraps the ruwa HTTP API so the agent doesn't hand-roll `curl` + bearer headers + session IDs. Config from env (`RUWA_API_ENDPOINT`, `RUWA_API_TOKEN`, optional `RUWA_SESSION`) or CLI flags. Triggers on "send a whatsapp message", "whatsapp", "message someone on whatsapp", "send a photo on whatsapp", "show my whatsapp chats", "find a whatsapp contact", or "pair a whatsapp number". |
 | **[background-terminals](./skills/background-terminals)** | Run and manage long-lived shell commands in background terminals hosted by Rex. Use for dev servers, watchers, streaming builds, and other commands that should keep running while the agent continues working; pop a terminal into the layout with bg_open and drive it with bg_send. |
 
+## Prompts
+
+| Prompt | What it does |
+| --- | --- |
+| **[/writing-feedback](./prompts/writing-feedback.md)** `<draft> [audience / purpose / ask]` | Gets feedback on a draft from one fresh-context subagent (`delegate`) that reads it as the intended recipient. The reviewer never sees the intended ask. It reports the takeaway it got, where it struggled, and at most 3 ranked pointers, each with a concrete fix. It gives no grammar nitpicks and scales effort to the stakes. The main agent then compares that takeaway with the intended ask, filters the pointers, and offers to apply the fixes. Based on [Becoming a Better Writer](https://newsletter.pragmaticengineer.com/p/becoming-a-better-writer). |
+
 ## Extensions
 
 ### Perplexity (`extensions/perplexity/`)
