@@ -1,30 +1,18 @@
-/** Bounded first-party Search + fast Agent API adapters. No retries or legacy fallback. */
-import { unresolvedCitationMarkers, type CitationSource } from "./citations.ts";
-import { SseFramer } from "./sse-framer.ts";
+/** Bounded first-party Search API adapter. No retries or legacy fallback. */
 
-export type PerplexitySource = CitationSource;
-export interface PerplexityMessage { role: "system" | "user" | "assistant"; content: string }
-export interface PerplexityResult {
-	responseId: string; content: string; citations: PerplexitySource[];
-	unresolvedCitations: string[]; usage?: unknown;
-}
+export interface SearchSource { id: string; title: string; url: string }
 export interface DiscoveryResult {
 	requestId?: string;
-	results: Array<PerplexitySource & { snippet: string; date?: string; lastUpdated?: string }>;
+	results: Array<SearchSource & { snippet: string; date?: string; lastUpdated?: string }>;
 	usage?: unknown;
 }
 export interface DiscoveryOptions {
 	signal?: AbortSignal; numResults?: number; recencyFilter?: "hour" | "day" | "week" | "month" | "year";
 	domainFilter?: string[];
 }
-export interface ResearchOptions { signal?: AbortSignal; maxTokens?: number; preset?: "fast" }
-export interface StreamCallbacks {
-	onDelta?: (chunk: string) => void;
-	onCitations?: (sources: PerplexitySource[]) => void;
-}
 export const PROVIDER_LIMITS = Object.freeze({
-	searchDeadlineMs: 30_000, researchDeadlineMs: 90_000,
-	maxBodyBytes: 2 * 1024 * 1024, maxStreamBytes: 8 * 1024 * 1024,
+	searchDeadlineMs: 30_000,
+	maxBodyBytes: 2 * 1024 * 1024,
 	maxRequestBytes: 256 * 1024,
 });
 
@@ -85,93 +73,19 @@ function domainFilters(value: unknown): string[] {
 	return filters;
 }
 
-export type RequestErrorCode = "request-size-limit" | "message-limit" | "invalid-request";
+export type RequestErrorCode = "request-size-limit" | "invalid-request";
 export type RequestValidationError = Error & { code: RequestErrorCode };
 function requestError(code: RequestErrorCode, message: string): RequestValidationError {
 	return Object.assign(new Error(message), { code });
 }
 
-function agentBody(messages: PerplexityMessage[], options: ResearchOptions, stream: boolean): object {
-	try {
-		optionsOnly(options, ["signal", "maxTokens", "preset", "onDelta", "onCitations"]);
-		if (options.preset !== undefined && options.preset !== "fast") throw requestError("invalid-request", "Only the fast preset is supported");
-		if (!Array.isArray(messages) || !messages.length || messages.length > 128 || messages.some((m) =>
-			!m || !["system", "user", "assistant"].includes(m.role) || typeof m.content !== "string" || !m.content.trim())) {
-			throw requestError("message-limit", "messages must contain 1–128 nonempty system/user/assistant text turns");
-		}
-		return {
-			preset: "fast", input: messages.map(({ role, content }) => ({ type: "message", role, content })),
-			stream, store: false, max_steps: 1,
-			max_output_tokens: integer(options.maxTokens ?? 1200, 8192, "maxTokens"),
-			tools: [{ type: "web_search", max_results: 5 }],
-		};
-	} catch (error) {
-		if (error instanceof Error && (error as Partial<RequestValidationError>).code !== undefined) throw error;
-		throw requestError("invalid-request", error instanceof Error ? error.message : String(error));
-	}
-}
-
-/** Single shared request-size check so preflight and real transport cannot drift. */
+/** Single shared request-size check so every transport path validates identically. */
 function encodedRequest(body: object): string {
 	const encoded = JSON.stringify(body);
 	if (Buffer.byteLength(encoded) > PROVIDER_LIMITS.maxRequestBytes) {
 		throw requestError("request-size-limit", "Perplexity request exceeds 256 KiB limit");
 	}
 	return encoded;
-}
-
-/**
- * Exact pure preflight for research/stream requests: the same agentBody envelope and
- * encoded request-size validation the real transport applies, with no network or key
- * access. Throws with a stable `code` of "request-size-limit", "message-limit", or
- * "invalid-request" and the same actionable message as the transport path.
- */
-export function preflightResearchRequest(messages: PerplexityMessage[], options: ResearchOptions = {}, stream: boolean = true): void {
-	encodedRequest(agentBody(messages, options, stream));
-}
-
-function parseSources(value: unknown): PerplexitySource[] {
-	const sources = array(value).map((raw) => {
-		const source = object(raw);
-		if (!Number.isSafeInteger(source.id) || (source.id as number) < 1) invalid();
-		string(source.snippet);
-		if (source.source !== undefined && source.source !== "web") invalid();
-		optionalDate(source.date); optionalDate(source.last_updated);
-		return { id: String(source.id), title: string(source.title), url: sourceUrl(source.url) };
-	});
-	// Validate duplicate IDs even if the answer contains no markers.
-	unresolvedCitationMarkers("", sources);
-	return [...new Map(sources.map((s) => [s.id, s])).values()];
-}
-
-export function normalizeAgentResponse(raw: unknown): PerplexityResult {
-	const data = object(raw);
-	const responseId = string(data.id, true);
-	if (data.object !== "response" || !Number.isSafeInteger(data.created_at)) invalid();
-	string(data.model, true);
-	if (!["completed", "failed", "incomplete", "in_progress", "queued", "cancelled"].includes(String(data.status))) invalid();
-	if (data.status !== "completed") throw new Error(`Perplexity research did not complete (${data.status})`);
-	if (data.error != null) throw new Error("Perplexity research returned an error");
-	const texts: string[] = [];
-	const sources: PerplexitySource[] = [];
-	for (const rawItem of array(data.output)) {
-		const item = object(rawItem);
-		if (item.type === "message") {
-			string(item.id, true);
-			if (item.role !== "assistant" || item.status !== "completed") invalid();
-			for (const rawPart of array(item.content)) {
-				const part = object(rawPart);
-				if (part.type !== "output_text") invalid();
-				texts.push(string(part.text));
-			}
-		} else if (item.type === "search_results") sources.push(...parseSources(item.results));
-		else invalid(); // fast v1 has no sandbox, finance, people, MCP, or function tools.
-	}
-	const content = texts.join("");
-	if (!content.trim()) throw new Error("Invalid Perplexity response: empty research answer");
-	const unresolvedCitations = unresolvedCitationMarkers(content, sources);
-	const citations = [...new Map(sources.map((s) => [s.id, s])).values()];
-	return { responseId, content, citations, unresolvedCitations, ...(data.usage !== undefined ? { usage: data.usage } : {}) };
 }
 
 /** Injectable transport is instance-local: fixtures never inspect environment credentials. */
@@ -185,7 +99,7 @@ export interface PerplexityTransport {
 
 function abortError(): DOMException { return new DOMException("Perplexity request cancelled", "AbortError"); }
 async function withTransport<T>(deps: PerplexityTransport, endpoint: string, body: object,
-	signal: AbortSignal | undefined, deadlineMs: number, stream: boolean,
+	signal: AbortSignal | undefined, deadlineMs: number,
 	consume: (response: Response, signal: AbortSignal, wait: <R>(promise: Promise<R>) => Promise<R>, deadline: number) => Promise<T>,
 ): Promise<T> {
 	const encoded = encodedRequest(body);
@@ -215,7 +129,7 @@ async function withTransport<T>(deps: PerplexityTransport, endpoint: string, bod
 		try {
 			res = await wait(deps.fetch(endpoint, {
 				method: "POST", redirect: "error",
-				headers: { Authorization: `Bearer ${(deps.apiKey ?? getPerplexityApiKey)()}`, "Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json" },
+				headers: { Authorization: `Bearer ${(deps.apiKey ?? getPerplexityApiKey)()}`, "Content-Type": "application/json", Accept: "application/json" },
 				body: encoded, signal: controller.signal,
 			}));
 		} catch {
@@ -228,7 +142,7 @@ async function withTransport<T>(deps: PerplexityTransport, endpoint: string, bod
 			throw new Error(`Perplexity API HTTP ${res.status} (upstream diagnostic omitted)`);
 		}
 		const mime = res.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-		if (mime !== (stream ? "text/event-stream" : "application/json")) {
+		if (mime !== "application/json") {
 			void res.body?.cancel().catch(() => {});
 			throw new Error("Invalid Perplexity response content type");
 		}
@@ -278,7 +192,7 @@ export function createPerplexityClient(deps: PerplexityTransport) {
 			const body = { query, max_results: count,
 				...(options.recencyFilter ? { search_recency_filter: options.recencyFilter } : {}),
 				...(domains ? { search_domain_filter: domains } : {}) };
-			return withTransport(deps, "https://api.perplexity.ai/search", body, options.signal, PROVIDER_LIMITS.searchDeadlineMs, false, async (res, _signal, wait) => {
+			return withTransport(deps, "https://api.perplexity.ai/search", body, options.signal, PROVIDER_LIMITS.searchDeadlineMs, async (res, _signal, wait) => {
 				const data = object(await readJson(res, maxBody, wait));
 				const requestId = string(data.id, true);
 				const results = array(data.results).map((raw, index) => {
@@ -291,102 +205,9 @@ export function createPerplexityClient(deps: PerplexityTransport) {
 				return { requestId, results, ...(data.usage !== undefined ? { usage: data.usage } : {}) };
 			});
 		},
-		async researchPerplexity(messages: PerplexityMessage[], options: ResearchOptions = {}): Promise<PerplexityResult> {
-			optionsOnly(options, ["signal", "maxTokens", "preset"]);
-			return withTransport(deps, "https://api.perplexity.ai/v1/agent", agentBody(messages, options, false), options.signal,
-				PROVIDER_LIMITS.researchDeadlineMs, false, async (res, _signal, wait) => normalizeAgentResponse(await readJson(res, maxBody, wait)));
-		},
-		async streamPerplexity(messages: PerplexityMessage[], options: ResearchOptions & StreamCallbacks = {}): Promise<PerplexityResult> {
-			return withTransport(deps, "https://api.perplexity.ai/v1/agent", agentBody(messages, options, true), options.signal,
-				PROVIDER_LIMITS.researchDeadlineMs, true, async (res, signal, wait, deadline) => {
-					if (!res.body) invalid();
-					const reader = res.body.getReader();
-					let result: PerplexityResult | undefined;
-					const observedSources = new Map<string, PerplexitySource>();
-					const publishSources = (sources: PerplexitySource[], final = false) => {
-						for (const source of sources) {
-							const previous = observedSources.get(source.id);
-							if (previous && (previous.url !== source.url || previous.title !== source.title)) {
-								throw new Error("Invalid Perplexity stream: conflicting source ID");
-							}
-							observedSources.set(source.id, source);
-						}
-						options.onCitations?.(final ? sources : [...observedSources.values()]);
-					};
-					const dispatch = (frame: string) => {
-						if (Buffer.byteLength(frame) > maxBody) throw new Error("Perplexity SSE frame limit exceeded");
-						const payload = frame.split(/\r\n|\r|\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).replace(/^ /, "")).join("\n");
-						if (!payload || payload === "[DONE]") return;
-						let raw: unknown;
-						try { raw = JSON.parse(payload); } catch { throw new Error("Invalid Perplexity SSE JSON"); }
-						const event = object(raw);
-						const type = string(event.type, true);
-						if (!Number.isSafeInteger(event.sequence_number) || (event.sequence_number as number) < 0) invalid();
-						if (type === "response.output_text.delta" || type === "response.output_text.done") {
-							string(event.item_id, true);
-							for (const key of ["output_index", "content_index"]) {
-								if (!Number.isSafeInteger(event[key]) || (event[key] as number) < 0) invalid();
-							}
-							if (type.endsWith(".done")) string(event.text);
-						}
-						if (type === "response.output_text.delta") options.onDelta?.(string(event.delta));
-						else if (type === "response.reasoning.search_results") publishSources(parseSources(event.results));
-						else if (type === "response.output_item.done" || type === "response.output_item.added") {
-							if (!Number.isSafeInteger(event.output_index) || (event.output_index as number) < 0) invalid();
-							const item = object(event.item);
-							if (item.type === "search_results") publishSources(parseSources(item.results));
-						} else if (type === "response.completed") {
-							result = normalizeAgentResponse(event.response);
-							publishSources(result.citations, true);
-						} else if (["response.failed", "response.incomplete", "response.cancelled", "error"].includes(type)) {
-							throw new Error("Perplexity streaming research did not complete");
-						} else if (!["response.created", "response.in_progress", "response.output_text.done", "response.reasoning.started", "response.reasoning.search_queries", "response.reasoning.stopped"].includes(type)) invalid();
-					};
-					// Early-stop policy: the FIRST valid authoritative response.completed ends
-					// stream dispatch regardless of chunk framing. Framing runs over RAW received
-					// bytes (SseFramer) with a resumed scan, so a fatal UTF-8 error or body-limit
-					// excess in a trailing tail can never change the outcome of identical bytes
-					// cut differently. Fatal UTF-8 decoding and the byte/frame limits apply only
-					// to the processed prefix through the terminal delimiter: trailing bytes after
-					// that delimiter are never scanned, decoded, or charged to any budget, and the
-					// reader is cancelled and released. The framer retains only the in-progress
-					// frame in amortized-linear storage; the pending frame cap excludes just the
-					// trailing partial delimiter prefix, and dispatch/EOF enforce the exact cap.
-					const framer = new SseFramer(maxBody, PROVIDER_LIMITS.maxStreamBytes);
-					const decodeFrame = (frame: Uint8Array) => dispatch(new TextDecoder("utf-8", { fatal: true }).decode(frame));
-					const deadlineCheck = () => { if (performance.now() >= deadline) throw new Error("Perplexity request deadline exceeded"); };
-					// setImmediate yields let deadline/abort timers fire even when the reader
-					// serves immediately-ready fragments in a promise-microtask loop.
-					const yieldToEventLoop = () => new Promise<void>((resolve) => { setImmediate(resolve); });
-					try {
-						let reads = 0, sinceYield = 0;
-						for (;;) {
-							signal.throwIfAborted();
-							deadlineCheck();
-							const chunk = await readChunk(reader, wait);
-							if (chunk.done) break;
-							sinceYield += chunk.value.byteLength;
-							framer.feed(chunk.value, (frame) => { decodeFrame(frame); return result !== undefined; });
-							if (result) { signal.throwIfAborted(); deadlineCheck(); return result; }
-							// Yield during sustained immediately-ready reads so timers cannot starve.
-							if (++reads % 64 === 0 || sinceYield >= 262_144) { sinceYield = 0; await yieldToEventLoop(); }
-						}
-						// Final flush with no terminal delimiter: the remaining in-progress frame is
-						// already charged, fatally decoded (incomplete UTF-8 fails) and dispatched
-						// once, with the exact frame cap enforced.
-						framer.flush((frame) => { decodeFrame(frame); return result !== undefined; });
-						signal.throwIfAborted();
-						deadlineCheck();
-						if (!result) throw new Error("Perplexity stream ended without completed response");
-						return result;
-					} finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
-				});
-		},
 	};
 }
 
 // Resolve global fetch lazily, not at extension load time. No credential access until a call.
 const client = createPerplexityClient({ fetch: (input, init) => globalThis.fetch(input, init) });
 export const discoverPerplexity = client.discoverPerplexity;
-export const researchPerplexity = client.researchPerplexity;
-export const streamPerplexity = client.streamPerplexity;

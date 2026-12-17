@@ -25,7 +25,7 @@ export type Artifact = SearchArtifact | FetchArtifact | EvidenceArtifact;
 export class EvidenceError extends Error { code: string; constructor(code: string, message: string) { super(message); this.name = "EvidenceError"; this.code = code; } }
 export function cancelled(signal?: AbortSignal) { if (signal?.aborted) throw signal.reason ?? new DOMException("Cancelled", "AbortError"); }
 export function validateParams(schema: any, value: unknown, tool: string): any {
-  if (!Value.Check(schema, value)) throw new EvidenceError("invalid-parameters", `${tool}: invalid or unsupported v1 parameters. Legacy synthesis parameters are not accepted; use perplexity_research for synthesis and get_search_content({responseId}) for stored reads.`);
+  if (!Value.Check(schema, value)) throw new EvidenceError("invalid-parameters", `${tool}: invalid or unsupported v1 parameters. Legacy synthesis parameters are not accepted; use get_search_content({responseId}) for stored reads.`);
   return value;
 }
 export function diagnostic(error: unknown, index: number): Diagnostic {
