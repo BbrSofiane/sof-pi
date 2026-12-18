@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { selectPassages, assembleEvidence } from "../../extensions/perplexity/source-check.ts";
-import type { SourceSnapshot } from "../../extensions/perplexity/contracts.ts";
+import { selectPassages, assembleEvidence } from "../../extensions/web-search/source-check.ts";
+import type { SourceSnapshot } from "../../extensions/web-search/contracts.ts";
 function snapshot(text: string): SourceSnapshot { return { schemaVersion: 1, id: randomUUID(), scopeId: "scope", requestedUrl: "https://example.com", finalUrl: "https://example.com", fetchedAt: new Date(0).toISOString(), representation: "text", extractorVersion: "fixture/1", text, contentHash: createHash("sha256").update(text, "utf8").digest("hex") }; }
 test("lexical passages preserve exact UTF16 slicing invariant and surrounding qualifiers", () => {
   const s = snapshot("🙂 A Unicode intro.\nThe intervention increased survival. However, only eligible adults benefited; this is not guaranteed.\n| Group | Benefit |\n| Children | not tested |\n```\nif (eligible) benefit();\n```\n");

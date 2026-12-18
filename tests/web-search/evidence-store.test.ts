@@ -4,8 +4,8 @@ import { mkdtemp, rm, stat, readdir, writeFile, symlink, readFile, mkdir } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { EvidenceStore } from "../../extensions/perplexity/evidence-store.ts";
-import type { FetchedSource } from "../../extensions/perplexity/source-fetch.ts";
+import { EvidenceStore } from "../../extensions/web-search/evidence-store.ts";
+import type { FetchedSource } from "../../extensions/web-search/source-fetch.ts";
 export function source(text = "Exact UTF8 🙂 café\nHowever, only some benefit."): FetchedSource { return { requestedUrl: "https://example.com/", finalUrl: "https://example.com/", fetchedAt: new Date(0).toISOString(), representation: "text", extractorVersion: "fixture/1", text, contentHash: createHash("sha256").update(text, "utf8").digest("hex") }; }
 async function fixture(t: any) { const root = await mkdtemp(join(tmpdir(), "pi-evidence-store-")); t.after(() => rm(root, { recursive: true, force: true })); return root; }
 test("scope derives from session identity, survives resume, and isolates child/different sessions", async t => {

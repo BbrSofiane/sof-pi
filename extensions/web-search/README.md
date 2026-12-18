@@ -1,15 +1,24 @@
-# Perplexity: evidence-first v1
+# Web Search: evidence-first v1 (Radius backend)
 
-A deliberately narrow local evidence contract. This is **not** a full
-`pi-web-access` replacement. Do not load two owners of the same tool names. The
-preserved [review proposal](./REVIEW-AND-IMPLEMENTATION-PLAN.md) is a historical
-design/review record; its recommended narrow v1 is now implemented. Its original
-proposal-only status is intentionally not rewritten.
+A deliberately narrow local evidence contract with Radius-backed discovery. This is **not** a full
+`pi-web-access` replacement. Do not load two owners of the same tool names.
+
+## Migrating from Perplexity
+
+Discovery moved from the first-party Perplexity Search API (`POST https://api.perplexity.ai/search`,
+`PERPLEXITY_API_KEY`) to Radius Search (`POST /v1/search`, powered by Parallel Web Systems) — see
+[`docs/adr/0001-migrate-search-backend-to-radius.md`](../../docs/adr/0001-migrate-search-backend-to-radius.md)
+for the benchmark evidence and rationale. The `recencyFilter` and `domainFilter` parameters were
+removed rather than silently dropped: callers passing them fail schema validation with
+`invalid-parameters`. Scope results with `site:` operators and year keywords in the query text
+instead (historical telemetry showed both removed parameters had zero real invocations, while
+`site:` appeared in ~40% of real queries). The four evidence tools, their schemas, provenance
+mapping, cache, and fetch hardening are unchanged.
 
 ## Setup and data disclosure
 
 Requires Pi 1.0.0's `outputSchema`/`structuredContent` and model-registry APIs.
-The package manifest loads `extensions/perplexity/index.ts`; install/load sof-pi
+The package manifest loads `extensions/web-search/index.ts`; install/load sof-pi
 as a Pi package. **Before `/reload`, install the declared runtime dependencies**
 using the normal package workflow: Pi installs them for managed npm/git packages;
 for this local checkout, run `pnpm install --ignore-scripts --frozen-lockfile` from
@@ -17,13 +26,19 @@ its package root. Local Pi packages are not installed automatically. The new
 runtime dependencies are currently absent from this checkout's node_modules;
 temporary test links are removed after validation, so this is not a claim of
 runtime readiness before normal installation. Reload after installation/changes.
-Search requires a
-`PERPLEXITY_API_KEY` supplied by the operator and appropriate Perplexity API billing
-access. No consumer subscription-plan requirement is asserted. Local stored reads
+Discovery requires Radius credentials supplied by the operator: `PI_GATEWAY_API_KEY`,
+or Pi's saved `radius` provider key (`/login radius`), resolved lazily per discovery
+call from the environment first, then the model registry. The gateway base URL
+defaults to `https://radius.pi.dev` and can be overridden with `PI_GATEWAY`. Local stored reads
 and direct source fetching require no provider key. Nothing contacts a provider or
 reads credentials at extension load/session resume.
 
-Queries and filters go to first-party `POST https://api.perplexity.ai/search`.
+Discovery queries go to `POST ${PI_GATEWAY}/v1/search` (default `https://radius.pi.dev`);
+results are normalized (Radius `text` → snippet, `publishDate` → `date`, `searchId` →
+`requestId`) and deduplicated by canonical URL (hash/tracking parameters ignored) before
+`includeContent` page fetching. Radius omits `publishDate` on many results: missing `date`
+metadata means the publication date is absent, not stale. Provider failures (HTTP 401/402/403,
+timeouts, schema drift) surface explicitly with no silent fallback.
 Direct fetches disclose requested paths to source hosts.
 Do not send private data unless those recipients are approved.
 
@@ -52,7 +67,7 @@ search, not a malformed response. Cancellation remains cancellation.
 
 | Tool | Inputs and behavior |
 | --- | --- |
-| `web_search` | Exactly `query` OR `queries` (1–5); optional `numResults` (1–10, default 5), `recencyFilter` (`hour/day/week/month/year`), `domainFilter` (max 20 plain domains, allowlist OR all `-` exclusions), `includeContent` (default false). Native Search controls, no prose filter hints. At most five explicit page fetches across the call. |
+| `web_search` | Exactly `query` OR `queries` (1–5); optional `numResults` (1–10, default 5), `includeContent` (default false). No `recencyFilter`/`domainFilter` — scope with `site:`/year terms in query text. At most five distinct explicit page fetches across the call; the same URL surfaced by several queries is fetched once. |
 | `fetch_content` | Exactly `url` OR `urls` (1–5). Direct public text/Markdown/HTML fetching, exact stored text + snapshot metadata/preview. |
 | `get_search_content` | Required opaque `responseId`; optional `sourceId` OR `queryIndex` (zero-based original successful query index); optional `offset`/`limit` (1–12000, default 4000) OR `findText` (case-sensitive literal). No match: `found:false`, empty text. No network/model activity. |
 | `source_check` | Required `claim`; existing `responseId` with optional `sourceIds` OR explicit `queries`/`urls` for new retrieval. Modes cannot mix. No implicit network. At most five fetched URLs per explicit retrieval. |
@@ -189,11 +204,11 @@ write brief output, auditor is read-only/high-thinking with `defaultContext:fres
 Explicit launch context/global defaultContext settings can override that default.
 
 Both specify empty `extensions:` (no ambient providers) and
-`subagentOnlyExtensions: ../extensions/perplexity/index.ts`. pi-subagents resolves
+`subagentOnlyExtensions: ../extensions/web-search/index.ts`. pi-subagents resolves
 that path relative to the profile file, **not cwd**. In this checkout the exact
 resolved path is:
-`/Users/sofianebebert/workspace/sof-pi/extensions/perplexity/index.ts`.
-In another install it is `<sof-pi package root>/extensions/perplexity/index.ts`.
+`/Users/sofianebebert/workspace/sof-pi/extensions/web-search/index.ts`.
+In another install it is `<sof-pi package root>/extensions/web-search/index.ts`.
 This explicit loading policy works for foreground and background native children;
 an allowlisted tool name alone never loads its provider. Do not copy a profile to
 a different directory without adjusting its relative extension path.
@@ -203,14 +218,14 @@ allowlist checks; they verify package selection, user/project shadows, schema
 results, and resolved paths without a child model turn. The installed-discovery
 smoke additionally checks a real installed pi-subagents source; it is opt-in via
 `SOF_PI_SUBAGENTS_INTEGRATION=1` (location via `PI_SUBAGENTS_PATH`, or
-`npm run test:perplexity:integration`) and is reported as skipped with a
+`npm run test:web-search:integration`) and is reported as skipped with a
 prerequisite message by default — a skipped smoke is never counted as verified
 child loading, and opting in without a compatible installation fails loudly. **Actual child execution/terminal rendering/live billing are not claimed
 verified.** Reload and start a new run; verify effective profiles after overrides.
 
 ## Files, dependencies, validation
 
-`index.ts` is thin registration wiring; `perplexity.ts` owns the Search transport;
+`index.ts` is thin registration wiring; `radius.ts` owns the Radius Search transport;
 `contracts.ts`, `source-fetch.ts`, `evidence-store.ts`, `source-check.ts`,
 `web-tools.ts` implement the bounded evidence contract.
 
@@ -218,9 +233,9 @@ Runtime additions: `htmlparser2@10.0.0` (deterministic HTML parser),
 `ipaddr.js@2.5.0` (updated special-address classification). `typebox:*` is a
 host-supplied peer, not bundled. No pi-web-access dependency.
 
-`npm test` retains factory tests and includes `tests/perplexity/*.test.ts`.
-All Perplexity tests are offline injected fixtures (plus loopback transport);
-`npm run test:perplexity:integration` additionally opts into the installed
+`npm test` retains factory tests and includes `tests/web-search/*.test.ts`.
+All web-search tests are offline injected fixtures (plus loopback transport);
+`npm run test:web-search:integration` additionally opts into the installed
 discovery smoke described above.
 Factory tests additionally require a usable installed pi-subagents source/dependency
 tree (`PI_SUBAGENTS_PATH` override supported by their harness). No live provider

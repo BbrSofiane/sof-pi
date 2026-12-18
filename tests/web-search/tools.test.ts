@@ -8,7 +8,6 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { Value } from "typebox/value";
-import { createPerplexityClient } from "../../extensions/perplexity/perplexity.ts";
 
 // Offline host UI seam only: production provider/evidence modules run unchanged.
 const hooks = registerHooks({ resolve(specifier, context, next) {
@@ -17,15 +16,15 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
   const source = specifier === "@earendil-works/pi-coding-agent" ? coding : specifier === "@earendil-works/pi-tui" ? tui : undefined;
   return source ? { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true } : next(specifier, context);
 } });
-const integration = await import("../../extensions/perplexity/index.ts");
+const integration = await import("../../extensions/web-search/index.ts");
 hooks.deregister();
 async function fixture(t: any) {
-  const root = await mkdtemp(join(tmpdir(), "pi-perplexity-wiring-"));
+  const root = await mkdtemp(join(tmpdir(), "pi-web-search-wiring-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const tools = new Map<string, any>(), commands = new Map<string, any>(), events = new Map<string, any[]>();
   const pi = { registerTool(tool: any) { assert.equal(tools.has(tool.name), false); tools.set(tool.name, tool); }, registerCommand(name: string, cmd: any) { commands.set(name, cmd); }, on(name: string, fn: any) { events.set(name, [...(events.get(name) ?? []), fn]); }, appendEntry() {} };
   const text = "Drug treatment improves outcome. However, only eligible adults benefit.";
-  integration.registerPerplexityExtension(pi as any, {
+  integration.registerWebSearchExtension(pi as any, {
     store: { root },
     discover: async () => ({ requestId: "d", results: [{ id: "result-1", title: "Page", url: "https://example.com", snippet: "provider snippet" }] }),
     fetch: async url => ({ requestedUrl: url, finalUrl: url, fetchedAt: new Date(0).toISOString(), representation: "text", extractorVersion: "fixture", text, contentHash: createHash("sha256").update(text).digest("hex") }),
@@ -60,14 +59,47 @@ test("entry point registers exactly four strict machine-data tools without loadi
   await assert.rejects(exec("get_search_content", { responseId: "not-a-handle" }), /invalid.*parameters/);
   for (const fn of events.get("session_shutdown")!) await fn({});
 });
-test("real normalized Search adapter connects to evidence native hour filter without schema drift", async t => {
-  const root = await mkdtemp(join(tmpdir(), "pi-hour-wiring-")); t.after(() => rm(root, { recursive: true, force: true }));
-  let sent: any;
-  const provider = createPerplexityClient({ apiKey: () => "fixture", fetch: async (_u, init) => { sent = JSON.parse(init!.body as string); return new Response(JSON.stringify({ id: "hour", results: [] }), { headers: { "content-type": "application/json" } }); } });
-  const tools = new Map<string, any>();
-  integration.registerPerplexityExtension({ registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {}, on() {}, appendEntry() {} } as any, { discover: provider.discoverPerplexity as any, store: { root } });
-  const result = await tools.get("web_search").execute("f", { query: "x", recencyFilter: "hour" }, undefined, undefined, { sessionManager: { getSessionId: () => "s", getBranch: () => [] } });
-  assert.equal(sent.search_recency_filter, "hour"); assert.equal(result.structuredContent.status, "complete");
+test("removed Perplexity-era filters fail schema validation with invalid-parameters", async t => {
+  const { tools, ctx } = await fixture(t);
+  const exec = (name: string, params: any) => tools.get(name).execute("fixture", params, undefined, undefined, ctx);
+  await assert.rejects(exec("web_search", { query: "x", recencyFilter: "week" }), /invalid or unsupported/);
+  await assert.rejects(exec("web_search", { query: "x", domainFilter: ["example.com"] }), /invalid or unsupported/);
+});
+test("web_search and source_check resolve Radius credentials lazily from the model registry per call", async t => {
+  const root = await mkdtemp(join(tmpdir(), "pi-radius-key-")); t.after(() => rm(root, { recursive: true, force: true }));
+  const tools = new Map<string, any>(); const seen: any[] = [];
+  integration.registerWebSearchExtension({ registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {}, on() {}, appendEntry() {} } as any, {
+    store: { root },
+    discover: async (query: string, options: any) => { seen.push(options); return { requestId: "r", results: [{ id: "1", title: "Page", url: "https://example.com", snippet: "s" }] }; },
+    fetch: async (url: string) => ({ requestedUrl: url, finalUrl: url, fetchedAt: new Date(0).toISOString(), representation: "text", extractorVersion: "fixture", text: "x", contentHash: createHash("sha256").update("x").digest("hex") }),
+  });
+  const ctx = { sessionManager: { getSessionId: () => "s", getBranch: () => [] }, modelRegistry: { getApiKeyForProvider: (provider: string) => provider === "radius" ? "radius-key" : undefined } };
+  await tools.get("web_search").execute("f", { query: "x" }, undefined, undefined, ctx);
+  assert.equal(seen.length, 1); assert.equal(typeof seen[0].resolveApiKey, "function"); assert.equal(await seen[0].resolveApiKey(), "radius-key");
+  await tools.get("source_check").execute("f", { claim: "c", queries: ["x"] }, undefined, undefined, ctx);
+  assert.equal(seen.length, 2); assert.equal(typeof seen[1].resolveApiKey, "function"); assert.equal(await seen[1].resolveApiKey(), "radius-key");
+  await tools.get("fetch_content").execute("f", { url: "https://example.com" }, undefined, undefined, ctx);
+  assert.equal(seen.length, 2); // no discovery, no credential resolution
+  // Without a model registry (direct 3-arg-style calls) the resolver stays lazy and yields undefined.
+  const bare = await tools.get("web_search").execute("f", { query: "y" }, undefined, undefined, { sessionManager: { getSessionId: () => "s2", getBranch: () => [] } });
+  assert.equal(bare.structuredContent.status, "complete"); assert.equal(await seen[2].resolveApiKey(), undefined);
+});
+test("agent profiles and package manifest resolve to the web-search extension", async () => {
+  const packageRoot = resolve(new URL("../..", import.meta.url).pathname);
+  const manifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
+  assert.ok(manifest.pi.extensions.includes("./extensions/web-search/index.ts"));
+  assert.ok(manifest.scripts.test.includes("tests/web-search/*.test.ts"));
+  assert.ok(!JSON.stringify(manifest).includes("perplexity"));
+  for (const profile of ["researcher.md", "evidence-auditor.md"]) {
+    const source = await readFile(join(packageRoot, "agents", profile), "utf8");
+    const declared = source.match(/^subagentOnlyExtensions: (.+)$/m)?.[1];
+    assert.ok(declared, `${profile} must declare subagentOnlyExtensions`);
+    const resolved = resolve(packageRoot, "agents", declared!.trim());
+    assert.equal(resolved, join(packageRoot, "extensions/web-search/index.ts"));
+    assert.ok(existsSync(resolved));
+    assert.match(source, /Radius/);
+    assert.doesNotMatch(source, /recencyFilter \(|domainFilter \(/);
+  }
 });
 const subagentsPath = process.env.PI_SUBAGENTS_PATH ?? join(homedir(), ".pi/agent/npm/node_modules/pi-subagents");
 const subagentsEntry = join(subagentsPath, "src/agents/agents.js");
@@ -97,7 +129,7 @@ test("installed pi-subagents discovery resolves package roles/load paths and hig
     const agent = roles.agents.find((a: any) => a.name === name);
     assert.ok(agent); assert.equal(agent.source, "package");
     assert.deepEqual(agent.extensions, []);
-    assert.deepEqual(agent.subagentOnlyExtensions, [join(packageRoot, "extensions/perplexity/index.ts")]);
+    assert.deepEqual(agent.subagentOnlyExtensions, [join(packageRoot, "extensions/web-search/index.ts")]);
     for (const tool of agent.tools) assert.ok(["read", "write", ...registered].includes(tool), `missing preflight tool ${tool}`);
     assert.doesNotMatch(agent.systemPrompt, /workflow:|confidence: 0/);
   }
@@ -110,6 +142,6 @@ test("installed pi-subagents discovery resolves package roles/load paths and hig
   discovery.clearAgentDiscoveryCache();
   assert.equal(discovery.discoverAgents(project, "both", undefined, { globalNpmRoot: null }).agents.find((a: any) => a.name === "researcher").source, "project");
   const manifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
-  assert.ok(manifest.pi.extensions.includes("./extensions/perplexity/index.ts"));
-  assert.ok(manifest.scripts.test.includes("tests/factory/*.test.ts")); assert.ok(manifest.scripts.test.includes("tests/perplexity/*.test.ts"));
+  assert.ok(manifest.pi.extensions.includes("./extensions/web-search/index.ts"));
+  assert.ok(manifest.scripts.test.includes("tests/factory/*.test.ts")); assert.ok(manifest.scripts.test.includes("tests/web-search/*.test.ts"));
 });

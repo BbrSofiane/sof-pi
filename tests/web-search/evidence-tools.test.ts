@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Value } from "typebox/value";
-import { EvidenceService, OperationGate, registerWebTools } from "../../extensions/perplexity/web-tools.ts";
-import { EvidenceStore } from "../../extensions/perplexity/evidence-store.ts";
-import { SearchOutput, FetchOutput, ReadOutput, CheckOutput } from "../../extensions/perplexity/contracts.ts";
-import type { Discover } from "../../extensions/perplexity/contracts.ts";
+import { EvidenceService, OperationGate, registerWebTools } from "../../extensions/web-search/web-tools.ts";
+import { EvidenceStore } from "../../extensions/web-search/evidence-store.ts";
+import { SearchOutput, FetchOutput, ReadOutput, CheckOutput } from "../../extensions/web-search/contracts.ts";
+import type { Discover } from "../../extensions/web-search/contracts.ts";
 const fetched = (url: string, text = "Drug treatment improves outcome. However, only eligible adults benefit.\n".repeat(100)) => ({ requestedUrl: url, finalUrl: url, fetchedAt: new Date(0).toISOString(), representation: "text" as const, extractorVersion: "fixture/1", text, contentHash: createHash("sha256").update(text, "utf8").digest("hex") });
 const discovery: Discover = async (query, options) => ({ requestId: `request-${query}`, usage: { searches: 1 }, results: Array.from({ length: Math.min(options.numResults ?? 1, 2) }, (_, i) => ({ id: `${i + 1}`, title: `Source ${query} ${i}`, url: `https://example.com/${query}/${i}`, snippet: `Provider snippet ${query} ${i}`.repeat(100), date: "2026-01-01", lastUpdated: "2026-02-01" })) });
 async function setup(t: any, opts: any = {}) { const root = await mkdtemp(join(tmpdir(), "pi-evidence-tools-")); t.after(() => rm(root, { recursive: true, force: true })); const store = new EvidenceStore("session", { root }); const service = new EvidenceService({ discover: discovery, fetch: async url => fetched(url), ...opts }); return { root, store, service }; }
@@ -33,18 +33,19 @@ test("breaking legacy/unknown parameters and ambiguous modes fail before any net
   await assert.rejects(service.search({ query: "topic", queries: ["other"] }, store), /exactly one/);
   await assert.rejects(service.search({ queries: Array(6).fill("x") }, store), /invalid/);
   await assert.rejects(service.search({ query: "x", numResults: 11 }, store), /invalid/);
-  await assert.rejects(service.search({ query: "x", domainFilter: ["allowed.com", "-blocked.com"] }, store), /cannot be mixed/);
+  await assert.rejects(service.search({ query: "x", recencyFilter: "week" }, store), /invalid or unsupported/);
+  await assert.rejects(service.search({ query: "x", domainFilter: ["example.com"] }, store), /invalid or unsupported/);
   await assert.rejects(service.fetchContent({ url: "https://example.com", prompt: "summarize" }, store), /Legacy synthesis/);
   await assert.rejects(service.read({ query: "latest" }, store), /responseId/);
   await assert.rejects(service.check({ claim: "topic" }, store), /No network/);
   await assert.rejects(service.check({ claim: "topic", evidence: ["link"] }, store), /unsupported/);
   assert.equal(calls, 0);
 });
-test("search maps filters/counts, stores provenance, and preserves partial query successes/usage", async t => {
+test("search maps counts, stores provenance, and preserves partial query successes/usage", async t => {
   const seen: any[] = []; const { store, service } = await setup(t, { discover: async (q: string, o: any) => { seen.push(o); if (q === "bad") throw new Error("Authorization Bearer secret"); return discovery(q, o); } });
-  const result = await service.search({ queries: ["good", "bad"], numResults: 2, recencyFilter: "week", domainFilter: ["example.com"] }, store); satisfies(result, SearchOutput);
+  const result = await service.search({ queries: ["good", "bad"], numResults: 2 }, store); satisfies(result, SearchOutput);
   const data = result.structuredContent; assert.equal(data.status, "partial"); assert.equal(data.queries.length, 1); assert.equal(data.sources.length, 2); assert.deepEqual(data.queries[0].usage, { searches: 1 }); assert.equal(data.errors.length, 1);
-  assert.equal(seen[0].numResults, 2); assert.equal(seen[0].recencyFilter, "week"); assert.deepEqual(seen[0].domainFilter, ["example.com"]); assert.ok(seen[0].signal);
+  assert.equal(seen[0].numResults, 2); assert.ok(seen[0].signal);
   assert.equal(data.sources[0].provenance, "provider-snippet"); assert.equal("contentHash" in data.sources[0], false); assert.equal("start" in data.sources[0], false); assert.doesNotMatch(JSON.stringify(data), /Bearer secret/);
   const read = await service.read({ responseId: data.responseId, sourceId: data.sources[0].id }, store); assert.equal(read.structuredContent.provenance, "provider-snippet"); assert.ok(read.structuredContent.text.length > data.sources[0].snippet.length);
 });
@@ -62,6 +63,33 @@ test("includeContent is explicit opt-in and bounded, failures do not erase disco
   const included = await service.search({ queries: ["one", "two", "three", "four"], numResults: 2, includeContent: true }, store); satisfies(included, SearchOutput);
   assert.equal(calls, 5); assert.equal(included.structuredContent.sources.length, 8); assert.equal(included.structuredContent.snapshots.length, 4); assert.equal(included.structuredContent.status, "partial"); assert.equal(included.structuredContent.sources.filter((s: any) => s.fetchError === "not-fetched-budget").length, 3);
   const allPagesFail = new EvidenceService({ discover: discovery, fetch: async () => { throw Error("blocked"); } }); const partial = await allPagesFail.search({ query: "one", numResults: 2, includeContent: true }, store); assert.equal(partial.structuredContent.status, "partial"); assert.equal(partial.structuredContent.snapshots.length, 0); assert.equal(partial.structuredContent.errors.length, 2);
+});
+test("discovery receives lazily resolved Radius credentials through search and check", async t => {
+  const seen: any[] = []; const { store, service } = await setup(t, { discover: async (q: string, o: any) => { seen.push(o); return discovery(q, o); } });
+  const keyed = () => "radius-key";
+  await service.search({ query: "x" }, store, undefined, keyed);
+  assert.equal(typeof seen[0].resolveApiKey, "function"); assert.equal(await seen[0].resolveApiKey(), "radius-key");
+  await service.check({ claim: "drug treatment outcome", queries: ["y"] }, store, undefined, keyed);
+  assert.equal(seen[1].resolveApiKey, keyed);
+  await service.search({ query: "z" }, store);
+  assert.equal(seen[2].resolveApiKey, undefined);
+});
+test("multi-query includeContent deduplicates identical URLs (ignoring hash/tracking params) before fetching", async t => {
+  const fetchedUrls: string[] = []; const { store, service } = await setup(t, {
+    discover: async (q: string) => ({ requestId: `r-${q}`, results: [
+      { id: "shared", title: "Shared", url: q === "one" ? "https://example.com/shared" : "https://example.com/shared?utm_source=feed&utm_campaign=x#section", snippet: `shared ${q}` },
+      { id: "unique", title: "Unique", url: `https://example.com/${q}`, snippet: `unique ${q}` },
+    ] }),
+    fetch: async (url: string) => { fetchedUrls.push(url); return fetched(url); },
+  });
+  const result = await service.search({ queries: ["one", "two"], numResults: 2, includeContent: true }, store); satisfies(result, SearchOutput);
+  const data = result.structuredContent; assert.equal(data.sources.length, 4);
+  assert.equal(fetchedUrls.length, 3);
+  assert.deepEqual([...new Set(fetchedUrls)].sort(), ["https://example.com/one", "https://example.com/shared", "https://example.com/two"]);
+  assert.equal(data.snapshots.length, 3);
+  const duplicate = data.sources.find((s: any) => s.url.includes("utm_source"));
+  assert.equal(duplicate.fetchError, "not-fetched-budget");
+  assert.ok(data.sources.filter((s: any) => s.snapshotId).length === 3);
 });
 test("fetch batch preserves successes and exact continuation handles; reads never use network", async t => {
   let calls = 0; const { store, service } = await setup(t, { fetch: async (url: string) => { calls++; if (url.includes("bad")) throw Error("provider secret"); return fetched(url, "🙂abc".repeat(4000)); } });

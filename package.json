@@ -10,13 +10,13 @@
   "readme": "README.md",
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/factory/*.test.ts tests/perplexity/*.test.ts tests/mpl/*.test.ts tests/background-terminals/*.test.ts",
-    "test:perplexity:integration": "SOF_PI_SUBAGENTS_INTEGRATION=1 node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/perplexity/tools.test.ts"
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/factory/*.test.ts tests/web-search/*.test.ts tests/mpl/*.test.ts tests/background-terminals/*.test.ts",
+    "test:web-search:integration": "SOF_PI_SUBAGENTS_INTEGRATION=1 node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/web-search/tools.test.ts"
   },
   "pi": {
     "extensions": [
       "./extensions/*.ts",
-      "./extensions/perplexity/index.ts",
+      "./extensions/web-search/index.ts",
       "./extensions/background-terminals/index.ts",
       "./extensions/learning/index.ts",
       "./extensions/factory/index.ts",

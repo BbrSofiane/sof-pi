@@ -40,18 +40,20 @@ sof-pi/
 
 ## Extensions
 
-### Perplexity (`extensions/perplexity/`)
+### Web Search (`extensions/web-search/`)
 
-A narrow **evidence-first v1** built on the first-party [Perplexity Search API](https://docs.perplexity.ai/), not a full `pi-web-access` compatibility shim:
+A narrow **evidence-first v1** with Radius-backed web discovery, not a full `pi-web-access` compatibility shim:
 
-- **`web_search`** discovers candidate sources/provider snippets using native Search API controls; optional `includeContent` explicitly fetches bounded public pages.
+- **`web_search`** discovers candidate sources/provider snippets through Radius Search; optional `includeContent` explicitly fetches bounded public pages, deduplicating repeated URLs across queries. Scope results with `site:` and year keywords in the query text — the Perplexity-era `recencyFilter`/`domainFilter` parameters were removed (see [ADR 0001](./docs/adr/0001-migrate-search-backend-to-radius.md)).
 - **`fetch_content`** directly fetches public text/Markdown/static HTML into private, hashed source snapshots — no synthesis fallback, PDF/browser/auth access.
 - **`get_search_content`** reads exact stored content by scoped handles without network/model activity; expiry/eviction fails explicitly.
 - **`source_check`** assembles exact lexical passages/provenance from deduplicated snapshots and preserves applicable artifact-reuse failures/uninspected gaps, never semantic verdicts/confidence. Explicit discovery exposes its scoped stored-search handle and supplied usage; absent usage stays unknown, and historical reuse performs no network.
 
+**Auth:** discovery targets `https://radius.pi.dev/v1/search` (override the gateway with `PI_GATEWAY`). Credentials resolve lazily per call from `PI_GATEWAY_API_KEY` or Pi's saved `radius` provider key (`/login radius`); local stored reads and direct source fetching need no key. Nothing contacts a provider or reads credentials at extension load/session resume. Radius omits `publishDate` on many results: missing `date` metadata means absent, not stale.
+
 **Breaking migration:** old synthesized `fetch_content`/searching `get_search_content` arguments fail. All four tools declare machine-readable output schemas. The former `perplexity_research` tool and `/research` synthesis panel have been removed; there is no provider-synthesis path in this extension — inspect sources locally with the evidence tools. Partial retrieval errors remain visible; no hidden retries/provider fallback. Evidence uses a one-hour private per-session cache (128 records/64 MiB; host 2048 records/512 MiB) with a bounded root-private quota-metadata index so inserts do not rescan other records' payloads (one-time legacy rebuild on first post-upgrade write; safe to delete to force a rebuild). Independent audit children refetch public sources into their own scope.
 
-See [`extensions/perplexity/README.md`](./extensions/perplexity/README.md) for exact schemas, limits, data disclosure, child-loading policy, and validation limitations. The preserved [review proposal](./extensions/perplexity/REVIEW-AND-IMPLEMENTATION-PLAN.md) is historical; its recommended narrow v1 is now implemented, while live provider/quality evaluation remains opt-in.
+See [`extensions/web-search/README.md`](./extensions/web-search/README.md) for exact schemas, limits, data disclosure, child-loading policy, and validation limitations.
 
 ### Background Terminals (`extensions/background-terminals/`)
 
@@ -77,7 +79,7 @@ Shadows the builtin pi-subagents `reviewer` for every project where sof-pi is in
 
 ### Research roles (`agents/researcher.md`, `agents/evidence-auditor.md`)
 
-These package-owned profiles replace the builtin `researcher` and `evidence-auditor` wholesale through package-over-builtin precedence; user/project profiles and settings overrides still win. Their prompts match the local evidence-v1 schemas (no upstream workflow/semantic-verdict assumptions). Researcher retains bounded brief writing/medium thinking; auditor is read-only/high thinking and defaults to fresh context. Both inherit the current model, explicitly disable ambient extensions, and load `../extensions/perplexity/index.ts` relative to their profile file via `subagentOnlyExtensions`, for foreground and background native children. Exact local resolution: `/Users/sofianebebert/workspace/sof-pi/extensions/perplexity/index.ts`; relocated installs resolve under their package root. No synthesis tool is allowlisted for either evidence role. Offline discovery/registry tests verify loading inputs and precedence, not an actual child model run; the installed-discovery smoke is opt-in (`SOF_PI_SUBAGENTS_INTEGRATION=1`) and is skipped with a prerequisite message — never silently counted as verified — when no compatible installed pi-subagents is present.
+These package-owned profiles replace the builtin `researcher` and `evidence-auditor` wholesale through package-over-builtin precedence; user/project profiles and settings overrides still win. Their prompts match the local evidence-v1 schemas (no upstream workflow/semantic-verdict assumptions). Researcher retains bounded brief writing/medium thinking; auditor is read-only/high thinking and defaults to fresh context. Both inherit the current model, explicitly disable ambient extensions, and load `../extensions/web-search/index.ts` relative to their profile file via `subagentOnlyExtensions`, for foreground and background native children. Exact local resolution: `/Users/sofianebebert/workspace/sof-pi/extensions/web-search/index.ts`; relocated installs resolve under their package root. No synthesis tool is allowlisted for either evidence role. Offline discovery/registry tests verify loading inputs and precedence, not an actual child model run; the installed-discovery smoke is opt-in (`SOF_PI_SUBAGENTS_INTEGRATION=1`) and is skipped with a prerequisite message — never silently counted as verified — when no compatible installed pi-subagents is present.
 
 ### `planner` (`agents/planner.md`)
 

@@ -6,8 +6,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { EvidenceStore, recordReadInstrumentation, QUOTA_METADATA_NAME, METADATA_MAX_RECORDS } from "../../extensions/perplexity/evidence-store.ts";
-import type { FetchedSource } from "../../extensions/perplexity/source-fetch.ts";
+import { EvidenceStore, recordReadInstrumentation, QUOTA_METADATA_NAME, METADATA_MAX_RECORDS } from "../../extensions/web-search/evidence-store.ts";
+import type { FetchedSource } from "../../extensions/web-search/source-fetch.ts";
 export function source(text = "Exact UTF8 🙂 café\nHowever, only some benefit."): FetchedSource { return { requestedUrl: "https://example.com/", finalUrl: "https://example.com/", fetchedAt: new Date(0).toISOString(), representation: "text", extractorVersion: "fixture/1", text, contentHash: createHash("sha256").update(text, "utf8").digest("hex") }; }
 async function fixture(t: any) { const root = await mkdtemp(join(tmpdir(), "pi-cache-quota-")); t.after(() => rm(root, { recursive: true, force: true })); return root; }
 const metadata = (root: string) => join(root, QUOTA_METADATA_NAME);
